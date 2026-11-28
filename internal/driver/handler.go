@@ -48,8 +48,9 @@ func (h *DriverHandler) CreateDriver(w http.ResponseWriter, r *http.Request) {
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return
 	}
-	data := map[string]string{
+	data := map[string]any{
 		"driver": driver.FirstName,
+		"id":     driver.ID,
 	}
 	responses.SuccessJSONResponse("created successfully", data, http.StatusCreated, w)
 }

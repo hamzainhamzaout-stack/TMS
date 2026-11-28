@@ -361,7 +361,8 @@ paths:
   /admin/user:
     post:
       tags: ["Admin - Users"]
-      summary: "Create a new user (admin only)"
+      summary: "Create a new user (admin or manager)"
+      description: "A manager can only create managers; using the admin `role_id` returns 403. An unknown `role_id` returns 400."
       security:
         - CookieAuth: []
       consumes:
@@ -403,7 +404,7 @@ paths:
   /admin/user/list:
     get:
       tags: ["Admin - Users"]
-      summary: "List all users (admin only)"
+      summary: "List all users (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -430,7 +431,8 @@ paths:
   /admin/user/{id}:
     patch:
       tags: ["Admin - Users"]
-      summary: "Update a user (admin only)"
+      summary: "Update a user (admin or manager)"
+      description: "Fields left out keep their value. To promote a user, send only `role_id`. Managers cannot edit admins or make someone an admin (403), and nobody can change their own role (403). A role change takes effect when the user next refreshes their token (15 minutes at most)."
       security:
         - CookieAuth: []
       consumes:
@@ -466,11 +468,14 @@ paths:
           $ref: "#/responses/Unauthorized"
         "403":
           $ref: "#/responses/Forbidden"
+        "404":
+          $ref: "#/responses/NotFound"
         "500":
           $ref: "#/responses/InternalError"
     delete:
       tags: ["Admin - Users"]
-      summary: "Delete a user (admin only)"
+      summary: "Delete a user (admin or manager)"
+      description: "Managers cannot delete admins (403)."
       security:
         - CookieAuth: []
       produces:
@@ -492,13 +497,16 @@ paths:
           $ref: "#/responses/Unauthorized"
         "403":
           $ref: "#/responses/Forbidden"
+        "404":
+          $ref: "#/responses/NotFound"
         "500":
           $ref: "#/responses/InternalError"
 
   /admin/user/reset-password:
     post:
       tags: ["Admin - Users"]
-      summary: "Admin reset user password (admin only)"
+      summary: "Reset a user's password (admin or manager)"
+      description: "Managers cannot reset the password of an admin (403)."
       security:
         - CookieAuth: []
       consumes:
@@ -524,13 +532,15 @@ paths:
           $ref: "#/responses/Unauthorized"
         "403":
           $ref: "#/responses/Forbidden"
+        "404":
+          $ref: "#/responses/NotFound"
         "500":
           $ref: "#/responses/InternalError"
 
   /admin/role:
     get:
       tags: ["Admin - Roles"]
-      summary: "Get all roles (admin only)"
+      summary: "Get all roles (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -553,108 +563,109 @@ paths:
           $ref: "#/responses/Forbidden"
         "500":
           $ref: "#/responses/InternalError"
-    post:
-      tags: ["Admin - Roles"]
-      summary: "Create a new role (admin only)"
-      security:
-        - CookieAuth: []
-      consumes:
-        - "application/json"
-      produces:
-        - "application/json"
-      parameters:
-        - in: "body"
-          name: "body"
-          description: "Role data"
-          required: true
-          schema:
-            $ref: "#/definitions/Role"
-      responses:
-        "201":
-          description: "Role created. `data` is the new role's **name** (a string), not a Role object."
-          schema:
-            allOf:
-              - $ref: "#/definitions/SuccessResponse"
-              - type: "object"
-                properties:
-                  data:
-                    type: "string"
-        "400":
-          $ref: "#/responses/BadRequest"
-        "401":
-          $ref: "#/responses/Unauthorized"
-        "403":
-          $ref: "#/responses/Forbidden"
-        "500":
-          $ref: "#/responses/InternalError"
-
-  /admin/role/{id}:
-    patch:
-      tags: ["Admin - Roles"]
-      summary: "Update a role (admin only)"
-      description: "**The server uses `id` from the JSON body, not from the URL.** Send the same id in both."
-      security:
-        - CookieAuth: []
-      consumes:
-        - "application/json"
-      produces:
-        - "application/json"
-      parameters:
-        - name: "id"
-          in: "path"
-          required: true
-          type: "integer"
-          format: "int32"
-        - in: "body"
-          name: "body"
-          description: "Role data"
-          required: true
-          schema:
-            $ref: "#/definitions/Role"
-      responses:
-        "200":
-          description: "Role updated. `data` is the role's **name** (a string)."
-          schema:
-            allOf:
-              - $ref: "#/definitions/SuccessResponse"
-              - type: "object"
-                properties:
-                  data:
-                    type: "string"
-        "400":
-          $ref: "#/responses/BadRequest"
-        "401":
-          $ref: "#/responses/Unauthorized"
-        "403":
-          $ref: "#/responses/Forbidden"
-        "500":
-          $ref: "#/responses/InternalError"
-    delete:
-      tags: ["Admin - Roles"]
-      summary: "Delete a role (admin only)"
-      security:
-        - CookieAuth: []
-      produces:
-        - "application/json"
-      parameters:
-        - name: "id"
-          in: "path"
-          required: true
-          type: "integer"
-          format: "int32"
-      responses:
-        "200":
-          description: "Role deleted"
-          schema:
-            $ref: "#/definitions/SuccessResponse"
-        "400":
-          $ref: "#/responses/BadRequest"
-        "401":
-          $ref: "#/responses/Unauthorized"
-        "403":
-          $ref: "#/responses/Forbidden"
-        "500":
-          $ref: "#/responses/InternalError"
+  # Disabled in internal/transport/routes.go (the only roles are admin and manager).
+  #   post:
+  #     tags: ["Admin - Roles"]
+  #     summary: "Create a new role (admin only)"
+  #     security:
+  #       - CookieAuth: []
+  #     consumes:
+  #       - "application/json"
+  #     produces:
+  #       - "application/json"
+  #     parameters:
+  #       - in: "body"
+  #         name: "body"
+  #         description: "Role data"
+  #         required: true
+  #         schema:
+  #           $ref: "#/definitions/Role"
+  #     responses:
+  #       "201":
+  #         description: "Role created. `data` is the new role's **name** (a string), not a Role object."
+  #         schema:
+  #           allOf:
+  #             - $ref: "#/definitions/SuccessResponse"
+  #             - type: "object"
+  #               properties:
+  #                 data:
+  #                   type: "string"
+  #       "400":
+  #         $ref: "#/responses/BadRequest"
+  #       "401":
+  #         $ref: "#/responses/Unauthorized"
+  #       "403":
+  #         $ref: "#/responses/Forbidden"
+  #       "500":
+  #         $ref: "#/responses/InternalError"
+  #
+  # /admin/role/{id}:
+  #   patch:
+  #     tags: ["Admin - Roles"]
+  #     summary: "Update a role (admin only)"
+  #     description: "**The server uses `id` from the JSON body, not from the URL.** Send the same id in both."
+  #     security:
+  #       - CookieAuth: []
+  #     consumes:
+  #       - "application/json"
+  #     produces:
+  #       - "application/json"
+  #     parameters:
+  #       - name: "id"
+  #         in: "path"
+  #         required: true
+  #         type: "integer"
+  #         format: "int32"
+  #       - in: "body"
+  #         name: "body"
+  #         description: "Role data"
+  #         required: true
+  #         schema:
+  #           $ref: "#/definitions/Role"
+  #     responses:
+  #       "200":
+  #         description: "Role updated. `data` is the role's **name** (a string)."
+  #         schema:
+  #           allOf:
+  #             - $ref: "#/definitions/SuccessResponse"
+  #             - type: "object"
+  #               properties:
+  #                 data:
+  #                   type: "string"
+  #       "400":
+  #         $ref: "#/responses/BadRequest"
+  #       "401":
+  #         $ref: "#/responses/Unauthorized"
+  #       "403":
+  #         $ref: "#/responses/Forbidden"
+  #       "500":
+  #         $ref: "#/responses/InternalError"
+  #   delete:
+  #     tags: ["Admin - Roles"]
+  #     summary: "Delete a role (admin only)"
+  #     security:
+  #       - CookieAuth: []
+  #     produces:
+  #       - "application/json"
+  #     parameters:
+  #       - name: "id"
+  #         in: "path"
+  #         required: true
+  #         type: "integer"
+  #         format: "int32"
+  #     responses:
+  #       "200":
+  #         description: "Role deleted"
+  #         schema:
+  #           $ref: "#/definitions/SuccessResponse"
+  #       "400":
+  #         $ref: "#/responses/BadRequest"
+  #       "401":
+  #         $ref: "#/responses/Unauthorized"
+  #       "403":
+  #         $ref: "#/responses/Forbidden"
+  #       "500":
+  #         $ref: "#/responses/InternalError"
 
   /admin/driver:
     get:
@@ -701,7 +712,9 @@ paths:
             $ref: "#/definitions/Driver"
       responses:
         "201":
-          description: "Driver created. `data.driver` is the driver's first name (the new id is not returned; reload the list)."
+          description: |
+            Driver created. `data.driver` is the driver's first name and `data.id` is the new driver's id.
+            To add a profile picture, call `POST /admin/driver/{id}/picture` with that id.
           schema:
             allOf:
               - $ref: "#/definitions/SuccessResponse"
@@ -712,6 +725,9 @@ paths:
                     properties:
                       driver:
                         type: "string"
+                      id:
+                        type: "integer"
+                        format: "int32"
         "400":
           $ref: "#/responses/BadRequest"
         "401":
@@ -940,7 +956,7 @@ paths:
   /admin/driver/{id}/tracking:
     get:
       tags: ["Tracking"]
-      summary: "Get driver GPS tracking status (admin or fleet_manager)"
+      summary: "Get driver GPS tracking status (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -971,7 +987,7 @@ paths:
           $ref: "#/responses/InternalError"
     post:
       tags: ["Tracking"]
-      summary: "Enable GPS tracking for driver (admin or fleet_manager)"
+      summary: "Enable GPS tracking for driver (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -1006,7 +1022,7 @@ paths:
           $ref: "#/responses/InternalError"
     delete:
       tags: ["Tracking"]
-      summary: "Disable GPS tracking for driver (admin or fleet_manager)"
+      summary: "Disable GPS tracking for driver (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -1039,7 +1055,7 @@ paths:
   /admin/driver/{id}/locations:
     get:
       tags: ["Tracking"]
-      summary: "Get driver location history (admin or fleet_manager)"
+      summary: "Get driver location history (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -1402,7 +1418,7 @@ paths:
   /admin/trip/{id}/locations:
     get:
       tags: ["Tracking"]
-      summary: "Get trip location history (admin or fleet_manager)"
+      summary: "Get trip location history (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -1437,7 +1453,7 @@ paths:
   /admin/tracking/live:
     get:
       tags: ["Tracking"]
-      summary: "Get live positions of tracked drivers (admin or fleet_manager)"
+      summary: "Get live positions of tracked drivers (admin or manager)"
       security:
         - CookieAuth: []
       produces:
@@ -1789,7 +1805,7 @@ paths:
   /admin/income/summary:
     get:
       tags: ["Admin - Income"]
-      summary: "Get financial summary"
+      summary: "Get financial summary (admin only)"
       security:
         - CookieAuth: []
       produces:
@@ -1806,13 +1822,15 @@ paths:
                     $ref: "#/definitions/FinancialSummary"
         "401":
           $ref: "#/responses/Unauthorized"
+        "403":
+          $ref: "#/responses/Forbidden"
         "500":
           $ref: "#/responses/InternalError"
 
   /admin/income/trip/{tripId}:
     get:
       tags: ["Admin - Income"]
-      summary: "Get trip profitability"
+      summary: "Get trip profitability (admin only)"
       security:
         - CookieAuth: []
       produces:
@@ -1837,6 +1855,8 @@ paths:
           $ref: "#/responses/BadRequest"
         "401":
           $ref: "#/responses/Unauthorized"
+        "403":
+          $ref: "#/responses/Forbidden"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -2308,6 +2328,10 @@ definitions:
         type: "string"
       phone_number:
         type: "string"
+      role_id:
+        type: "integer"
+        format: "int32"
+        description: "New role id from `GET /admin/role`; leave out to keep the current role"
   User:
     type: "object"
     properties:

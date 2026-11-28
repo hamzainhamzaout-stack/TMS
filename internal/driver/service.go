@@ -45,12 +45,7 @@ func (s *DriverService) CreateDriver(ctx context.Context, driver *domain.Driver)
 	if err != nil {
 		return dm_svc_db.Driver{}, errors.New("error creating driver")
 	}
-	return dm_svc_db.Driver{
-		FirstName:     driverData.FirstName,
-		LastName:      driverData.LastName,
-		LicenseNumber: driverData.LicenseNumber,
-		PhoneNumber:   driverData.PhoneNumber,
-	}, nil
+	return driverData, nil
 }
 
 func (s *DriverService) UpdateDriverStatus(ctx context.Context, driverID int32, req *domain.Driver) (dm_svc_db.Driver, error) {

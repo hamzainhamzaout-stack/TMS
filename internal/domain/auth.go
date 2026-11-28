@@ -23,10 +23,12 @@ type UserCreate struct {
 	RoleID      int32  `json:"role_id"`
 }
 
+// Fields left out of the request keep their current value.
 type UserUpdateRequest struct {
 	FirstName   string `json:"first_name"`
 	LastName    string `json:"last_name"`
 	PhoneNumber string `json:"phone_number"`
+	RoleID      int32  `json:"role_id"`
 }
 
 type Role struct {

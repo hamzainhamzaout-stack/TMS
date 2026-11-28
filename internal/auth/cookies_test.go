@@ -32,7 +32,7 @@ func TestRequireRole(t *testing.T) {
 	h := RequireRole("admin")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	for role, want := range map[string]int{"admin": 200, "fleet_manager": 403, "": 403} {
+	for role, want := range map[string]int{"admin": 200, "manager": 403, "": 403} {
 		req := httptest.NewRequest(http.MethodGet, "/admin/user/list", nil)
 		req = req.WithContext(context.WithValue(req.Context(), RoleContextKey, role))
 		rec := httptest.NewRecorder()

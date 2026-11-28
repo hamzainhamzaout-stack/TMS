@@ -112,7 +112,8 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 	router.Route("/admin", func(adminRoute chi.Router) {
 		adminRoute.Use(auth.AuthMiddleware)
 		adminRoute.Route("/user", func(r chi.Router) {
-			r.Use(auth.RequireRole("admin"))
+			// The service stops managers from creating or changing admins.
+			r.Use(auth.RequireRole(auth.RoleAdmin, auth.RoleManager))
 			r.Post("/", di.AuthHandler.CreateUserHandler)
 			r.Get("/list", di.AuthHandler.GetUsersHandler)
 			r.Patch("/{id}", di.AuthHandler.UpdateUserHandler)
@@ -120,11 +121,17 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Post("/reset-password", di.AuthHandler.AdminResetPasswordHandler)
 		})
 		adminRoute.Route("/role", func(r chi.Router) {
-			r.Use(auth.RequireRole("admin"))
-			r.Get("/", di.AuthHandler.GetRolesHandler)
-			r.Post("/", di.AuthHandler.CreateRoleHandler)
-			r.Patch("/{id}", di.AuthHandler.UpdateRoleHandler)
-			r.Delete("/{id}", di.AuthHandler.DeleteRoleHandler)
+			// Managers need the role ids to add or promote a manager.
+			r.With(auth.RequireRole(auth.RoleAdmin, auth.RoleManager)).Get("/", di.AuthHandler.GetRolesHandler)
+			// Disabled: the only roles are admin and manager. Renaming one breaks
+			// the access checks, and deleting one also deletes its users.
+			// To re-enable, also uncomment these endpoints in docs/swagger.yaml.
+			// r.Group(func(r chi.Router) {
+			// 	r.Use(auth.RequireRole(auth.RoleAdmin))
+			// 	r.Post("/", di.AuthHandler.CreateRoleHandler)
+			// 	r.Patch("/{id}", di.AuthHandler.UpdateRoleHandler)
+			// 	r.Delete("/{id}", di.AuthHandler.DeleteRoleHandler)
+			// })
 		})
 		adminRoute.Route("/driver", func(r chi.Router) {
 			r.Get("/", di.DriverHandler.ListDrivers)
@@ -136,7 +143,7 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Post("/{id}/payroll", di.DriverHandler.AddPayroll)
 			r.Get("/{id}/payroll", di.DriverHandler.GetDriverLedger)
 			r.Group(func(r chi.Router) {
-				r.Use(auth.RequireRole("admin", "fleet_manager"))
+				r.Use(auth.RequireRole(auth.RoleAdmin, auth.RoleManager))
 				r.Get("/{id}/tracking", di.TrackingHandler.TrackingStatus)
 				r.Post("/{id}/tracking", di.TrackingHandler.EnableTracking)
 				r.Delete("/{id}/tracking", di.TrackingHandler.DisableTracking)
@@ -156,9 +163,9 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Get("/{id}", di.DriverHandler.TripDetail)
 			r.Patch("/{id}", di.DriverHandler.UpdateTrip)
 			r.Delete("/{id}", di.DriverHandler.DeleteTrip)
-			r.With(auth.RequireRole("admin", "fleet_manager")).Get("/{id}/locations", di.TrackingHandler.TripLocations)
+			r.With(auth.RequireRole(auth.RoleAdmin, auth.RoleManager)).Get("/{id}/locations", di.TrackingHandler.TripLocations)
 		})
-		adminRoute.With(auth.RequireRole("admin", "fleet_manager")).Get("/tracking/live", di.TrackingHandler.LivePositions)
+		adminRoute.With(auth.RequireRole(auth.RoleAdmin, auth.RoleManager)).Get("/tracking/live", di.TrackingHandler.LivePositions)
 		adminRoute.Route("/expense-type", func(r chi.Router) {
 			r.Get("/", di.DriverHandler.GetExpenseTypes)
 			r.Post("/", di.DriverHandler.CreateExpense)
@@ -174,8 +181,12 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Post("/settlement", di.DriverHandler.RegisterFinalPayment)
 			r.Patch("/settlement/{id}", di.DriverHandler.UpdateSettlementPayment)
 			r.Post("/maintenance", di.DriverHandler.RegisterMaintenance)
-			r.Get("/summary", di.DriverHandler.GetFinancialSummary)
-			r.Get("/trip/{tripId}", di.DriverHandler.GetTripProfitability)
+			// Income/profit totals are hidden from managers.
+			r.Group(func(r chi.Router) {
+				r.Use(auth.RequireRole(auth.RoleAdmin))
+				r.Get("/summary", di.DriverHandler.GetFinancialSummary)
+				r.Get("/trip/{tripId}", di.DriverHandler.GetTripProfitability)
+			})
 		})
 	})
 

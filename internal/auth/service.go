@@ -150,8 +150,11 @@ func (as *AuthService) ValidateOTPService(ctx context.Context, userName string, 
 	return user.ID.String(), nil
 }
 
-func (as *AuthService) CreateUser(ctx context.Context, user domain.UserCreate) (*dm_svc_db.User, error) {
+func (as *AuthService) CreateUser(ctx context.Context, actor Actor, user domain.UserCreate) (*dm_svc_db.User, error) {
 	as.logger.Info("CreateUser service started")
+	if err := as.checkRoleID(ctx, actor, user.RoleID); err != nil {
+		return nil, err
+	}
 	// plainTextPassword, err := gens.GenerateRandomPassword()
 	// if err != nil {
 	// 	return nil, err
@@ -266,10 +269,10 @@ func (as *AuthService) ChangePassword(ctx context.Context, userID string, req do
 	})
 }
 
-func (as *AuthService) AdminResetPassword(ctx context.Context, req domain.AdminResetPasswordRequest) error {
+func (as *AuthService) AdminResetPassword(ctx context.Context, actor Actor, req domain.AdminResetPasswordRequest) error {
 	as.logger.Info("Admin reset password service started")
 
-	userUUID, err := uuid.Parse(req.UserID)
+	userUUID, err := as.checkTarget(ctx, actor, req.UserID)
 	if err != nil {
 		return err
 	}
@@ -435,19 +438,46 @@ func (as *AuthService) UpdateUserProfile(ctx context.Context, userID string, req
 
 	return &user, nil
 }
-func (s *AuthService) UpdateUserService(ctx context.Context, userID string, userProfileData domain.UserUpdateRequest) (*dm_svc_db.User, error) {
+func (s *AuthService) UpdateUserService(ctx context.Context, actor Actor, userID string, userProfileData domain.UserUpdateRequest) (*dm_svc_db.User, error) {
 	s.logger.Info("UpdateUserService service started")
 
-	userUUID, err := uuid.Parse(userID)
+	userUUID, err := s.checkTarget(ctx, actor, userID)
 	if err != nil {
 		return nil, err
 	}
 
+	existing, err := s.queries.GetUserByID(ctx, userUUID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Start from the current values so a request with only role_id (a
+	// promotion) does not blank the name and phone number.
 	params := dm_svc_db.UpdateUserParams{
 		ID:          userUUID,
-		FirstName:   userProfileData.FirstName,
-		LastName:    userProfileData.LastName,
-		PhoneNumber: userProfileData.PhoneNumber,
+		FirstName:   existing.FirstName,
+		LastName:    existing.LastName,
+		PhoneNumber: existing.PhoneNumber,
+		RoleID:      existing.RoleID,
+	}
+	if userProfileData.FirstName != "" {
+		params.FirstName = userProfileData.FirstName
+	}
+	if userProfileData.LastName != "" {
+		params.LastName = userProfileData.LastName
+	}
+	if userProfileData.PhoneNumber != "" {
+		params.PhoneNumber = userProfileData.PhoneNumber
+	}
+	if userProfileData.RoleID != 0 && userProfileData.RoleID != existing.RoleID {
+		// Also stops the last admin from locking everyone out by mistake.
+		if actor.UserID == userUUID.String() {
+			return nil, ErrOwnRole
+		}
+		if err := s.checkRoleID(ctx, actor, userProfileData.RoleID); err != nil {
+			return nil, err
+		}
+		params.RoleID = userProfileData.RoleID
 	}
 
 	user, err := s.queries.UpdateUser(ctx, params)
@@ -459,10 +489,10 @@ func (s *AuthService) UpdateUserService(ctx context.Context, userID string, user
 	return &user, nil
 }
 
-func (s *AuthService) DeleteUserService(ctx context.Context, userID string) error {
+func (s *AuthService) DeleteUserService(ctx context.Context, actor Actor, userID string) error {
 	s.logger.Info("DeleteUserService service started")
 
-	userUUID, err := uuid.Parse(userID)
+	userUUID, err := s.checkTarget(ctx, actor, userID)
 	if err != nil {
 		return err
 	}

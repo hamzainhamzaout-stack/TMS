@@ -107,14 +107,9 @@ func RunAll(ctx context.Context, cfg config.Config) error {
 		return errors.New("error seeding admin role")
 	}
 
-	_, err = SeedRole(ctx, cfg, "fleet_manager")
+	_, err = SeedRole(ctx, cfg, "manager")
 	if err != nil {
-		return errors.New("error seeding fleet manager role")
-	}
-
-	_, err = SeedRole(ctx, cfg, "finance_manager")
-	if err != nil {
-		return errors.New("error seeding finance manager role")
+		return errors.New("error seeding manager role")
 	}
 
 	adminID, err := SeedAdmin(ctx, cfg, *adminRoleID)

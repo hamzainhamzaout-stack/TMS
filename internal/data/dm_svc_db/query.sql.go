@@ -1952,6 +1952,7 @@ SET
   first_name    = COALESCE($2, first_name),
   last_name     = COALESCE($3, last_name),
   phone_number  = COALESCE($4, phone_number),
+  role_id       = $5,
   updated_at    = CURRENT_TIMESTAMP
 WHERE id = $1
 RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
@@ -1962,6 +1963,7 @@ type UpdateUserParams struct {
 	FirstName   string    `json:"first_name"`
 	LastName    string    `json:"last_name"`
 	PhoneNumber string    `json:"phone_number"`
+	RoleID      int32     `json:"role_id"`
 }
 
 func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
@@ -1970,6 +1972,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		arg.FirstName,
 		arg.LastName,
 		arg.PhoneNumber,
+		arg.RoleID,
 	)
 	var i User
 	err := row.Scan(

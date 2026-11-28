@@ -453,6 +453,7 @@ SET
   first_name    = COALESCE($2, first_name),
   last_name     = COALESCE($3, last_name),
   phone_number  = COALESCE($4, phone_number),
+  role_id       = $5,
   updated_at    = CURRENT_TIMESTAMP
 WHERE id = $1
 RETURNING *;

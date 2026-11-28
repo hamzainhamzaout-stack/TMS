@@ -28,6 +28,20 @@ func NewAuthHandler(logger *slog.Logger, service AuthService) *AuthHandler {
 	}
 }
 
+// userErrorStatus picks the HTTP status for errors from the user endpoints.
+func userErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrAdminOnly), errors.Is(err, ErrOwnRole):
+		return http.StatusForbidden
+	case errors.Is(err, ErrInvalidRole), errors.Is(err, ErrInvalidUserID):
+		return http.StatusBadRequest
+	case errors.Is(err, ErrUserNotFound):
+		return http.StatusNotFound
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
 func (ah *AuthHandler) CreateUserHandler(w http.ResponseWriter, r *http.Request) {
 	ah.logger.Info("CreateUserHandler handler started")
 	var userProfileData domain.UserCreate
@@ -36,13 +50,13 @@ func (ah *AuthHandler) CreateUserHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	user, err := ah.service.CreateUser(r.Context(), userProfileData)
+	user, err := ah.service.CreateUser(r.Context(), actorFromContext(r.Context()), userProfileData)
 	if err != nil {
 		if err.Error() == fmt.Sprintf("user with email '%s' already exists", userProfileData.PhoneNumber) {
 			responses.ErrorJSONResponse(err, http.StatusConflict, w, nil)
 			return
 		}
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, userErrorStatus(err), w, nil)
 		return
 	}
 
@@ -66,13 +80,13 @@ func (ah *AuthHandler) UpdateUserHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	userID := chi.URLParam(r, "id")
-	user, err := ah.service.UpdateUserService(r.Context(), userID, userProfileData)
+	user, err := ah.service.UpdateUserService(r.Context(), actorFromContext(r.Context()), userID, userProfileData)
 	if err != nil {
 		if err.Error() == fmt.Sprintf("user with email '%s' already exists", userProfileData.PhoneNumber) {
 			responses.ErrorJSONResponse(err, http.StatusConflict, w, nil)
 			return
 		}
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, userErrorStatus(err), w, nil)
 		return
 	}
 
@@ -89,9 +103,9 @@ func (ah *AuthHandler) UpdateUserHandler(w http.ResponseWriter, r *http.Request)
 func (ah *AuthHandler) DeleteUserHandler(w http.ResponseWriter, r *http.Request) {
 	ah.logger.Info("DeleteUserHandler handler started")
 	userID := chi.URLParam(r, "id")
-	err := ah.service.DeleteUserService(r.Context(), userID)
+	err := ah.service.DeleteUserService(r.Context(), actorFromContext(r.Context()), userID)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, userErrorStatus(err), w, nil)
 		return
 	}
 
@@ -273,8 +287,8 @@ func (ah *AuthHandler) AdminResetPasswordHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := ah.service.AdminResetPassword(r.Context(), req); err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+	if err := ah.service.AdminResetPassword(r.Context(), actorFromContext(r.Context()), req); err != nil {
+		responses.ErrorJSONResponse(err, userErrorStatus(err), w, nil)
 		return
 	}
 
