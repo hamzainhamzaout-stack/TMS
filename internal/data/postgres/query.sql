@@ -14,7 +14,8 @@ SELECT
   u.updated_at,
   r.id AS role_id,
   r.name AS role_name,
-  u.user_name AS user_name
+  u.user_name AS user_name,
+  u.email
 FROM users u
 JOIN role r ON u.role_id = r.id
 WHERE u.id = $1;
@@ -60,10 +61,17 @@ SET status = 'active'
 WHERE id = $1
 RETURNING *;
 
--- name: UpdateUserPassword :exec
+-- name: UpdateUserPassword :execrows
+-- This also activates the account after a first login, so it must skip deleted
+-- and deactivated users: otherwise changing their password would restore them.
 UPDATE users
 SET password_hash = $1, status='active', updated_at = NOW()
-WHERE id = $2;
+WHERE id = $2 AND status IN ('uninitialized', 'active');
+
+-- name: AdminExists :one
+SELECT EXISTS (
+    SELECT 1 FROM users u JOIN role r ON r.id = u.role_id WHERE r.name = 'admin'
+);
 
 -- name: UpdateUserToUninitialized :exec
 UPDATE users

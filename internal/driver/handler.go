@@ -124,12 +124,11 @@ func (h *DriverHandler) UploadDriverPicture(w http.ResponseWriter, r *http.Reque
 
 	h.logger.Info("Uploading driver picture", "driver_id", id, "filename", header.Filename, "size", header.Size)
 
-	uploadResult, err := h.cloudinary.Upload.Upload(r.Context(), file, uploader.UploadParams{Folder: "drivers"})
+	pictureURL, err := h.uploadFile(r.Context(), file, uploader.UploadParams{Folder: "drivers"})
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return
 	}
-	pictureURL := uploadResult.SecureURL
 
 	// Only ProfilePictureUrl is set, so the service keeps every other field as it is.
 	updated, err := h.service.UpdateDriverStatus(r.Context(), int32(id), &domain.Driver{ProfilePictureUrl: &pictureURL})
@@ -590,13 +589,11 @@ func (h *DriverHandler) CreateTripExpenseHandler(w http.ResponseWriter, r *http.
 
 		h.logger.Info("Uploading receipt", "filename", header.Filename, "size", header.Size)
 
-		uploadResult, err := h.cloudinary.Upload.Upload(r.Context(), file, uploader.UploadParams{})
+		receiptURL, err = h.uploadFile(r.Context(), file, uploader.UploadParams{})
 		if err != nil {
 			responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 			return
 		}
-
-		receiptURL = uploadResult.SecureURL
 	}
 
 	expenseIDStr := r.FormValue("expense_id")
@@ -1006,13 +1003,11 @@ func (h *DriverHandler) UpdateTripExpense(w http.ResponseWriter, r *http.Request
 
 		h.logger.Info("Uploading receipt", "filename", header.Filename, "size", header.Size)
 
-		uploadResult, err := h.cloudinary.Upload.Upload(r.Context(), file, uploader.UploadParams{})
+		receiptURL, err = h.uploadFile(r.Context(), file, uploader.UploadParams{})
 		if err != nil {
 			responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 			return
 		}
-
-		receiptURL = uploadResult.SecureURL
 	}
 
 	expenseIDStr := r.FormValue("expense_id")

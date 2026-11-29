@@ -17,6 +17,8 @@ type Claims struct {
 	UserID   string              `json:"user_id"`
 	Status   dm_svc_db.UserState `json:"user_state"`
 	RoleName string              `json:"role,omitempty"`
+	// TokenVersion is only set on refresh tokens.
+	TokenVersion int32 `json:"ver,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -50,7 +52,8 @@ func GenerateTokens(user *dm_svc_db.User, role dm_svc_db.Role) (string, string, 
 
 	// Generate Refresh Token (24 hours expiry)
 	refreshClaims := &Claims{
-		UserID: user.ID.String(),
+		UserID:       user.ID.String(),
+		TokenVersion: user.TokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(iat),
 			NotBefore: jwt.NewNumericDate(iat),
@@ -106,6 +109,19 @@ func GenerateNewAccessToken(refreshToken string, queries *dm_svc_db.Queries, ctx
 	if err != nil {
 		return "", "", err
 	}
+	user, err := queries.GetUserByID(ctx, userID)
+	if err != nil {
+		return "", "", err
+	}
+	// Deleted, deactivated and not-yet-set-up users can't stay logged in.
+	if user.Status != dm_svc_db.UserStateActive {
+		return "", "", errors.New("account is not active")
+	}
+	// The version goes up when the password is reset by email, which makes
+	// every older refresh token useless.
+	if claims.TokenVersion != user.TokenVersion {
+		return "", "", errors.New("refresh token was revoked")
+	}
 	role, err := queries.GetMyRole(ctx, userID)
 	if err != nil {
 		return "", "", err
@@ -129,7 +145,8 @@ func GenerateNewAccessToken(refreshToken string, queries *dm_svc_db.Queries, ctx
 	}
 
 	newRefreshClaims := &Claims{
-		UserID: claims.UserID,
+		UserID:       claims.UserID,
+		TokenVersion: user.TokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(iat),
 			NotBefore: jwt.NewNumericDate(iat),
@@ -169,6 +186,8 @@ func ValidateRefreshToken(refreshToken string, context context.Context) (int, er
 	return http.StatusOK, nil
 }
 
+const passwordResetIssuer = "FMS-Users-PasswordReset"
+
 type PasswordResetClaims struct {
 	UserID string `json:"user_id"`
 	jwt.RegisteredClaims
@@ -188,7 +207,7 @@ func GeneratePasswordResetToken(userID string) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(iat),
 			NotBefore: jwt.NewNumericDate(iat),
 			ExpiresAt: jwt.NewNumericDate(iat.Add(15 * time.Minute)), // Short-lived token
-			Issuer:    "FMS-Users-PasswordReset",
+			Issuer:    passwordResetIssuer,
 		},
 	}
 
@@ -209,7 +228,8 @@ func ValidatePasswordResetToken(tokenString string) (string, error) {
 		return []byte(os.Getenv("SECRET_KEY")), nil
 	})
 
-	if err != nil || !token.Valid {
+	// Login tokens are signed with the same key, so the issuer must be checked too.
+	if err != nil || !token.Valid || claims.Issuer != passwordResetIssuer {
 		return "", fmt.Errorf("invalid password reset token")
 	}
 

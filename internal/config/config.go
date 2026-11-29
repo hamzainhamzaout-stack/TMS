@@ -9,13 +9,15 @@ import (
 )
 
 type Config struct {
-	DB         *pgxpool.Pool
-	Logger     *slog.Logger
-	BaseURL    string
-	ServerPort string
-	Queries    dm_svc_db.Queries
-	SECRETKEY  string
-	CLOUDINARY *cloudinary.Cloudinary
+	DB      *pgxpool.Pool
+	Logger  *slog.Logger
+	BaseURL string
+	// FrontendURL is the website address used in password reset links.
+	FrontendURL string
+	ServerPort  string
+	Queries     dm_svc_db.Queries
+	SECRETKEY   string
+	CLOUDINARY  *cloudinary.Cloudinary
 }
 
 func Load() (*Config, error) {

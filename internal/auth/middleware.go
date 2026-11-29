@@ -29,6 +29,13 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// Only access tokens carry a role. Without this check, a 24-hour refresh
+		// token would also work as an access token.
+		if claims.RoleName == "" {
+			responses.ErrorJSONResponse(errors.New("not an access token"), http.StatusUnauthorized, w, nil)
+			return
+		}
+
 		ctx := context.WithValue(r.Context(), UserContextKey, claims.UserID)
 		ctx = context.WithValue(ctx, RoleContextKey, claims.RoleName)
 		next.ServeHTTP(w, r.WithContext(ctx))

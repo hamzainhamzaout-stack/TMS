@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 
+	"github.com/Robotech-Org/driver-management/internal/auth"
 	"github.com/Robotech-Org/driver-management/internal/config"
 	"github.com/Robotech-Org/driver-management/internal/data/dm_svc_db"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -39,8 +40,17 @@ func SeedRole(ctx context.Context, cfg config.Config, name string) (*int32, erro
 	return nil, err
 }
 
-func SeedAdmin(ctx context.Context, cfg config.Config, roleID int32) (uuid.UUID, error) {
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte("abc123"), bcrypt.DefaultCost)
+// SeedAdmin creates the first admin. The password comes from ADMIN_PASSWORD and
+// has no default: a default in the code would let anyone who reads it log in.
+func SeedAdmin(ctx context.Context, cfg config.Config, roleID int32, password string) (uuid.UUID, error) {
+	if password == "" {
+		return uuid.Nil, errors.New("there is no admin yet: set ADMIN_PASSWORD and restart to create one")
+	}
+	if err := auth.CheckNewPassword(password); err != nil {
+		return uuid.Nil, fmt.Errorf("ADMIN_PASSWORD: %w", err)
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), 12)
 	if err != nil {
 		return uuid.UUID{}, fmt.Errorf("hash password: %w", err)
 	}
@@ -57,17 +67,12 @@ func SeedAdmin(ctx context.Context, cfg config.Config, roleID int32) (uuid.UUID,
 		},
 	)
 
-	if err == nil {
-		fmt.Println("Admin created successfully!")
-		return user.ID, nil
+	if err != nil {
+		return uuid.UUID{}, fmt.Errorf("create admin: %w", err)
 	}
 
-	if err == pgx.ErrNoRows {
-		fmt.Println("Admin already exists, skipping...")
-		return uuid.Nil, nil
-	}
-
-	return uuid.UUID{}, fmt.Errorf("create admin: %w", err)
+	fmt.Println("Admin created successfully!")
+	return user.ID, nil
 }
 
 func SeedExpenses(ctx context.Context, cfg config.Config) error {
@@ -112,16 +117,25 @@ func RunAll(ctx context.Context, cfg config.Config) error {
 		return errors.New("error seeding manager role")
 	}
 
-	adminID, err := SeedAdmin(ctx, cfg, *adminRoleID)
+	// Everything below is only for a new database. Stopping here also keeps
+	// SeedExpenses from adding the same expense types again on every restart.
+	exists, err := cfg.Queries.AdminExists(ctx)
 	if err != nil {
-		return errors.New("error seeding admin")
+		return fmt.Errorf("error checking for an admin: %w", err)
+	}
+	if exists {
+		fmt.Println("Admin already exists, skipping...")
+		return nil
 	}
 
-	if adminID != uuid.Nil {
-		err = UpdateAdminStatus(ctx, cfg, adminID)
-		if err != nil {
-			return errors.New("error updating admin status")
-		}
+	adminID, err := SeedAdmin(ctx, cfg, *adminRoleID, os.Getenv("ADMIN_PASSWORD"))
+	if err != nil {
+		return fmt.Errorf("error seeding admin: %w", err)
+	}
+
+	err = UpdateAdminStatus(ctx, cfg, adminID)
+	if err != nil {
+		return errors.New("error updating admin status")
 	}
 
 	err = SeedExpenses(ctx, cfg)

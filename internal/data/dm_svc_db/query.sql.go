@@ -29,6 +29,19 @@ func (q *Queries) AddExpensesToTrip(ctx context.Context, arg AddExpensesToTripPa
 	return err
 }
 
+const adminExists = `-- name: AdminExists :one
+SELECT EXISTS (
+    SELECT 1 FROM users u JOIN role r ON r.id = u.role_id WHERE r.name = 'admin'
+)
+`
+
+func (q *Queries) AdminExists(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, adminExists)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const blacklistToken = `-- name: BlacklistToken :exec
 INSERT INTO blacklisted_tokens (token) VALUES ($1)
 `
@@ -405,7 +418,7 @@ func (q *Queries) CreateTripExpense(ctx context.Context, arg CreateTripExpensePa
 const createUser = `-- name: CreateUser :one
 INSERT INTO users(first_name, last_name, phone_number, password_hash, role_id, user_name)
 VALUES($1, $2, $3, $4, $5, $6)
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 `
 
 type CreateUserParams struct {
@@ -438,6 +451,8 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
@@ -1132,7 +1147,7 @@ func (q *Queries) GetTripsByDriver(ctx context.Context, driverID int32) ([]Trip,
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 FROM users
 WHERE id = $1
 `
@@ -1151,12 +1166,14 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
 
 const getUserByPhoneNumber = `-- name: GetUserByPhoneNumber :one
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 FROM users
 WHERE phone_number = $1
 `
@@ -1175,12 +1192,14 @@ func (q *Queries) GetUserByPhoneNumber(ctx context.Context, phoneNumber string) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
 
 const getUserByUserName = `-- name: GetUserByUserName :one
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 FROM users
 WHERE user_name = $1
 `
@@ -1199,12 +1218,14 @@ func (q *Queries) GetUserByUserName(ctx context.Context, userName string) (User,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
 
 const getUsers = `-- name: GetUsers :many
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 FROM users
 WHERE status <> 'deleted'
 `
@@ -1229,6 +1250,8 @@ func (q *Queries) GetUsers(ctx context.Context) ([]User, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.UserName,
+			&i.Email,
+			&i.TokenVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -1955,7 +1978,7 @@ SET
   role_id       = $5,
   updated_at    = CURRENT_TIMESTAMP
 WHERE id = $1
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 `
 
 type UpdateUserParams struct {
@@ -1986,14 +2009,16 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
 
-const updateUserPassword = `-- name: UpdateUserPassword :exec
+const updateUserPassword = `-- name: UpdateUserPassword :execrows
 UPDATE users
 SET password_hash = $1, status='active', updated_at = NOW()
-WHERE id = $2
+WHERE id = $2 AND status IN ('uninitialized', 'active')
 `
 
 type UpdateUserPasswordParams struct {
@@ -2001,9 +2026,14 @@ type UpdateUserPasswordParams struct {
 	ID           uuid.UUID `json:"id"`
 }
 
-func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error {
-	_, err := q.db.Exec(ctx, updateUserPassword, arg.PasswordHash, arg.ID)
-	return err
+// This also activates the account after a first login, so it must skip deleted
+// and deactivated users: otherwise changing their password would restore them.
+func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserPassword, arg.PasswordHash, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateUserProfile = `-- name: UpdateUserProfile :one
@@ -2013,7 +2043,7 @@ SET
     last_name = COALESCE($3, last_name)
 WHERE
     id = $1
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 `
 
 type UpdateUserProfileParams struct {
@@ -2036,6 +2066,8 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
@@ -2044,7 +2076,7 @@ const updateUserStatus = `-- name: UpdateUserStatus :one
 UPDATE users
 SET status = 'active'
 WHERE id = $1
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
 `
 
 func (q *Queries) UpdateUserStatus(ctx context.Context, id uuid.UUID) (User, error) {
@@ -2061,6 +2093,8 @@ func (q *Queries) UpdateUserStatus(ctx context.Context, id uuid.UUID) (User, err
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
 	)
 	return i, err
 }
@@ -2092,7 +2126,8 @@ SELECT
   u.updated_at,
   r.id AS role_id,
   r.name AS role_name,
-  u.user_name AS user_name
+  u.user_name AS user_name,
+  u.email
 FROM users u
 JOIN role r ON u.role_id = r.id
 WHERE u.id = $1
@@ -2109,6 +2144,7 @@ type UserProfileRow struct {
 	RoleID      int32     `json:"role_id"`
 	RoleName    string    `json:"role_name"`
 	UserName    string    `json:"user_name"`
+	Email       *string   `json:"email"`
 }
 
 func (q *Queries) UserProfile(ctx context.Context, id uuid.UUID) (UserProfileRow, error) {
@@ -2125,6 +2161,7 @@ func (q *Queries) UserProfile(ctx context.Context, id uuid.UUID) (UserProfileRow
 		&i.RoleID,
 		&i.RoleName,
 		&i.UserName,
+		&i.Email,
 	)
 	return i, err
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/Robotech-Org/driver-management/internal/config"
 	"github.com/Robotech-Org/driver-management/internal/data/dm_svc_db"
 	"github.com/Robotech-Org/driver-management/internal/domain"
+	"github.com/Robotech-Org/driver-management/utils/mailer"
 	"github.com/Robotech-Org/driver-management/utils/tokenGen"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,13 +24,16 @@ type AuthService struct {
 	logger  *slog.Logger
 	queries dm_svc_db.Queries
 	config  config.Config
+	// sendEmail is a field so it can be swapped out (for example in tests).
+	sendEmail func(ctx context.Context, to, subject, html string) error
 }
 
 func NewAuthService(logger *slog.Logger, queries dm_svc_db.Queries, config config.Config) *AuthService {
 	return &AuthService{
-		logger:  logger,
-		queries: queries,
-		config:  config,
+		logger:    logger,
+		queries:   queries,
+		config:    config,
+		sendEmail: mailer.Send,
 	}
 }
 
@@ -229,10 +233,26 @@ func (as *AuthService) ResetPasswordService(ctx context.Context, token string, p
 		return err
 	}
 
-	return as.queries.UpdateUserPassword(ctx, dm_svc_db.UpdateUserPasswordParams{
-		ID:           parsedUUID,
+	return as.setPassword(ctx, parsedUUID, hash)
+}
+
+// setPassword saves the password and cancels any unused reset links. It
+// refuses deleted and deactivated users.
+func (as *AuthService) setPassword(ctx context.Context, userID uuid.UUID, hash []byte) error {
+	if err := as.queries.CancelPendingResets(ctx, userID); err != nil {
+		return err
+	}
+	updated, err := as.queries.UpdateUserPassword(ctx, dm_svc_db.UpdateUserPasswordParams{
+		ID:           userID,
 		PasswordHash: hash,
 	})
+	if err != nil {
+		return err
+	}
+	if updated == 0 {
+		return ErrUserNotActive
+	}
+	return nil
 }
 
 // ChangePassword lets a logged-in user replace their own password after
@@ -263,10 +283,7 @@ func (as *AuthService) ChangePassword(ctx context.Context, userID string, req do
 		return err
 	}
 
-	return as.queries.UpdateUserPassword(ctx, dm_svc_db.UpdateUserPasswordParams{
-		ID:           userUUID,
-		PasswordHash: hash,
-	})
+	return as.setPassword(ctx, userUUID, hash)
 }
 
 func (as *AuthService) AdminResetPassword(ctx context.Context, actor Actor, req domain.AdminResetPasswordRequest) error {
@@ -293,6 +310,11 @@ func (as *AuthService) AdminResetPassword(ctx context.Context, actor Actor, req 
 	// Invalidate any existing active OTPs
 	err = qtx.InvalidateActiveOTPsForUser(ctx, userUUID)
 	if err != nil {
+		return err
+	}
+
+	// Also cancel reset links and any unconfirmed new email
+	if err := qtx.CancelPendingResets(ctx, userUUID); err != nil {
 		return err
 	}
 

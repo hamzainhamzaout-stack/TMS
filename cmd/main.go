@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/Robotech-Org/driver-management/internal/auth"
 	"github.com/Robotech-Org/driver-management/internal/config"
 	"github.com/Robotech-Org/driver-management/internal/data/dm_svc_db"
 	"github.com/Robotech-Org/driver-management/internal/data/seed"
 	"github.com/Robotech-Org/driver-management/internal/transport"
 	"github.com/Robotech-Org/driver-management/internal/wiring"
+	"github.com/Robotech-Org/driver-management/utils/mailer"
 	"github.com/cloudinary/cloudinary-go/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -77,13 +79,14 @@ func main() {
 	queries := dm_svc_db.New(pool)
 
 	config := config.Config{
-		DB:         pool,
-		Logger:     logger,
-		BaseURL:    baseURL,
-		ServerPort: serverPort,
-		Queries:    *queries,
-		SECRETKEY:  secretKey,
-		CLOUDINARY: cld,
+		DB:          pool,
+		Logger:      logger,
+		BaseURL:     baseURL,
+		FrontendURL: os.Getenv("FRONTEND_URL"),
+		ServerPort:  serverPort,
+		Queries:     *queries,
+		SECRETKEY:   secretKey,
+		CLOUDINARY:  cld,
 	}
 
 	di := wiring.NewDependencyContainer(config)
@@ -91,6 +94,8 @@ func main() {
 	if err := seed.RunAll(basectx, config); err != nil {
 		log.Printf("Error %v", err)
 	}
+
+	setupAdminEmail(basectx, config)
 
 	routes := transport.NewRoutes(di)
 
@@ -104,4 +109,35 @@ func main() {
 		log.Panicf("error starting server: %v", err)
 	}
 
+}
+
+// setupAdminEmail saves ADMIN_EMAIL as the admin's email and warns when "forgot
+// password" can't work. It isn't in seed.RunAll because RunAll stops
+// early once an admin exists. Problems are logged and never stop the server.
+func setupAdminEmail(ctx context.Context, cfg config.Config) {
+	if err := auth.CheckFrontendURL(cfg.FrontendURL); err != nil {
+		log.Printf("WARNING: forgot password will not work: %v", err)
+	}
+	if !mailer.Configured() {
+		log.Printf("WARNING: forgot password will not work: %v", mailer.ErrNotConfigured)
+	}
+
+	raw := os.Getenv("ADMIN_EMAIL")
+	if raw == "" {
+		return
+	}
+	email, err := auth.NormalizeEmail(raw)
+	if err != nil {
+		log.Printf("WARNING: ADMIN_EMAIL ignored: %v", err)
+		return
+	}
+	saved, err := cfg.Queries.SetFirstAdminEmail(ctx, email)
+	switch {
+	case err != nil:
+		log.Printf("WARNING: could not save ADMIN_EMAIL: %v", err)
+	case saved == 0:
+		log.Print("ADMIN_EMAIL not used: the admin already has an email, or there isn't exactly one active admin")
+	default:
+		log.Print("Admin email saved from ADMIN_EMAIL")
+	}
 }

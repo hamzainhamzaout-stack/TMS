@@ -41,13 +41,12 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			"https://localhost:*",
 			"http://localhost:3000",
 			"http://localhost:3001",
-			"https://erp-system-eta-nine.vercel.app",
 			"https://mahiseid.et",
 			"https://www.mahiseid.et",
-			"https://*.up.railway.app",
+			// Never use "https://*.up.railway.app": anyone can host an app there.
 			"https://driver-management-client-staging.up.railway.app",
 			"https://driver-management-client-production.up.railway.app",
-			"https://dmc-seven-kappa.vercl.app",
+			"https://dmc-seven-kappa.vercel.app",
 		},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
@@ -57,6 +56,7 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 	})
 
 	router.Use(cors.Handler)
+	router.Use(blockUnknownOrigins) // must come after cors.Handler
 
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		message := "healthy"
@@ -97,6 +97,8 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 	router.Group(func(r chi.Router) {
 		r.Post("/login", di.AuthHandler.Login)
 		r.Post("/refresh", di.AuthHandler.RefreshTokenHandler)
+		r.Post("/forgot-password", di.AuthHandler.ForgotPasswordHandler)
+		r.Post("/reset-password", di.AuthHandler.ResetPasswordWithLinkHandler)
 	})
 
 	// Authenticated routes
@@ -105,6 +107,8 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 		r.Get("/me", di.AuthHandler.ProfileHandler)
 		r.Patch("/me", di.AuthHandler.UpdateProfileHandler)
 		r.Post("/me/password", di.AuthHandler.ChangePasswordHandler)
+		r.With(auth.RequireRole(auth.RoleAdmin)).Post("/me/email", di.AuthHandler.StartEmailChangeHandler)
+		r.With(auth.RequireRole(auth.RoleAdmin)).Post("/me/email/confirm", di.AuthHandler.ConfirmEmailChangeHandler)
 		r.Post("/logout", di.AuthHandler.LogoutHandler)
 		r.Post("/account/set_password", di.AuthHandler.ResetPasswordHandler)
 	})

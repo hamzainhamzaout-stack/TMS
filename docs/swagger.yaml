@@ -296,6 +296,138 @@ paths:
           description: "Unauthorized"
           schema:
             $ref: "#/definitions/ErrorResponse"
+        "403":
+          description: "The account was deleted or deactivated"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /forgot-password:
+    post:
+      tags: ["Account"]
+      summary: "Email a password reset link (admins only, no login needed)"
+      description: "Always returns the same 200 for a valid JSON body, whether or not the email exists. At most one link per minute and 5 per hour per admin. The link is `FRONTEND_URL/reset-password#token=...`, works once and expires in 10 minutes."
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            $ref: "#/definitions/ForgotPasswordRequest"
+      responses:
+        "200":
+          description: "Request received"
+          schema:
+            $ref: "#/definitions/SuccessResponse"
+        "400":
+          $ref: "#/responses/BadRequest"
+
+  /reset-password:
+    post:
+      tags: ["Account"]
+      summary: "Set a new password with the token from the reset link"
+      description: "Read `token` from the part of the page URL after `#`. Cancels all other reset links. Refresh tokens stop working immediately; access tokens already issued last up to 15 more minutes."
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            $ref: "#/definitions/ResetPasswordRequest"
+      responses:
+        "200":
+          description: "Password reset; log in again"
+          schema:
+            $ref: "#/definitions/SuccessResponse"
+        "400":
+          description: "Link invalid, used or expired, or password not 8-72 bytes long"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /me/email:
+    post:
+      tags: ["Account"]
+      summary: "Add or change your email (admin only)"
+      description: "Emails a 6-digit code to the new address. The current email is kept until the code is confirmed. One code per minute."
+      security:
+        - CookieAuth: []
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            $ref: "#/definitions/ChangeEmailRequest"
+      responses:
+        "200":
+          description: "Code sent"
+          schema:
+            $ref: "#/definitions/SuccessResponse"
+        "400":
+          description: "Invalid email or wrong current password"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "403":
+          $ref: "#/responses/Forbidden"
+        "429":
+          description: "A code was sent less than a minute ago"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+        "502":
+          description: "The email could not be sent"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+
+  /me/email/confirm:
+    post:
+      tags: ["Account"]
+      summary: "Confirm your new email with the code (admin only)"
+      description: "The code works once, expires in 10 minutes and allows 5 tries. Cancels reset links sent to the old email."
+      security:
+        - CookieAuth: []
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            $ref: "#/definitions/ConfirmEmailRequest"
+      responses:
+        "200":
+          description: "Email updated"
+          schema:
+            $ref: "#/definitions/SuccessResponse"
+        "400":
+          description: "Wrong, used or expired code, or no tries left"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "403":
+          $ref: "#/responses/Forbidden"
+        "409":
+          description: "Another user already has this email"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -327,6 +459,10 @@ paths:
             $ref: "#/definitions/ErrorResponse"
         "401":
           $ref: "#/responses/Unauthorized"
+        "403":
+          description: "The account was deleted or deactivated"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -353,6 +489,10 @@ paths:
             $ref: "#/definitions/SuccessResponse"
         "400":
           description: "Missing reset cookie or invalid body"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "403":
+          description: "The account was deleted or deactivated"
           schema:
             $ref: "#/definitions/ErrorResponse"
         "500":
@@ -2285,6 +2425,40 @@ definitions:
         type: "string"
       new_password:
         type: "string"
+  ForgotPasswordRequest:
+    type: "object"
+    required:
+      - "email"
+    properties:
+      email:
+        type: "string"
+  ResetPasswordRequest:
+    type: "object"
+    required:
+      - "token"
+      - "password"
+    properties:
+      token:
+        type: "string"
+      password:
+        type: "string"
+  ChangeEmailRequest:
+    type: "object"
+    required:
+      - "current_password"
+      - "new_email"
+    properties:
+      current_password:
+        type: "string"
+      new_email:
+        type: "string"
+  ConfirmEmailRequest:
+    type: "object"
+    required:
+      - "code"
+    properties:
+      code:
+        type: "string"
   AdminResetPasswordRequest:
     type: "object"
     required:
@@ -2394,6 +2568,10 @@ definitions:
         format: "int32"
       role_name:
         type: "string"
+      email:
+        type: "string"
+        x-nullable: true
+        description: "Used for password resets (admins only)"
       created_at:
         type: "string"
         format: "date-time"

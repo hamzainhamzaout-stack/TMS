@@ -4,6 +4,7 @@ sql:
     queries:
       - "internal/data/postgres/query.sql"
       - "internal/data/postgres/tracking.sql"
+      - "internal/data/postgres/password_reset.sql"
     schema: "migrations/"
     gen:
       go:

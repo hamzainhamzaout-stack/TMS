@@ -240,7 +240,11 @@ func (ah *AuthHandler) ResetPasswordHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	if err := ah.service.ResetPasswordService(r.Context(), resetToken.Value, reqBody.Password); err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		status := http.StatusInternalServerError
+		if errors.Is(err, ErrUserNotActive) {
+			status = http.StatusForbidden
+		}
+		responses.ErrorJSONResponse(err, status, w, nil)
 		return
 	}
 
@@ -268,6 +272,8 @@ func (ah *AuthHandler) ChangePasswordHandler(w http.ResponseWriter, r *http.Requ
 		switch {
 		case errors.Is(err, ErrWrongCurrentPassword), errors.Is(err, ErrPasswordTooShort):
 			responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		case errors.Is(err, ErrUserNotActive):
+			responses.ErrorJSONResponse(err, http.StatusForbidden, w, nil)
 		default:
 			ah.logger.Error("Change password failed", "error", err)
 			responses.ErrorJSONResponse(errors.New("failed to change password"), http.StatusInternalServerError, w, nil)

@@ -50,3 +50,21 @@ type AdminResetPasswordRequest struct {
 	UserID            string `json:"user_id"`
 	TemporaryPassword string `json:"temporary_password"`
 }
+
+type ForgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+type ResetPasswordRequest struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
+}
+
+type ChangeEmailRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewEmail        string `json:"new_email"`
+}
+
+type ConfirmEmailRequest struct {
+	Code string `json:"code"`
+}

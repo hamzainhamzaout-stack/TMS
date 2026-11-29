@@ -455,6 +455,15 @@ type DriverLocation struct {
 	ReceivedAt pgtype.Timestamptz `json:"received_at"`
 }
 
+type EmailChange struct {
+	UserID    uuid.UUID          `json:"user_id"`
+	NewEmail  string             `json:"new_email"`
+	CodeHash  string             `json:"code_hash"`
+	Attempts  int32              `json:"attempts"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
 type Expense struct {
 	ID   int32  `json:"id"`
 	Name string `json:"name"`
@@ -481,6 +490,15 @@ type Otp struct {
 	DeliveryMethod *string          `json:"delivery_method"`
 	AttemptCount   *int32           `json:"attempt_count"`
 	Status         NullOtpStatus    `json:"status"`
+}
+
+type PasswordReset struct {
+	ID        int32              `json:"id"`
+	UserID    uuid.UUID          `json:"user_id"`
+	TokenHash []byte             `json:"token_hash"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
 }
 
 type Role struct {
@@ -558,4 +576,6 @@ type User struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	UserName     string    `json:"user_name"`
+	Email        *string   `json:"email"`
+	TokenVersion int32     `json:"token_version"`
 }
