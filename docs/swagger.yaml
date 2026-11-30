@@ -15,6 +15,16 @@ info:
       Tokens come back in `data.access_token` / `data.refresh_token`. Send them on later requests
       as a cookie header: `Cookie: accessToken=<access_token>` (and `Cookie: refreshToken=<refresh_token>` for `/refresh` and `/logout`).
 
+    ## Allowed websites
+    Websites must be on the server's CORS list (`AllowedOrigins` in `internal/transport/routes.go`).
+    On **every** endpoint, `POST`, `PUT`, `PATCH` and `DELETE` requests from any other website return **403**
+    (`requests from this website are not allowed`), even when logged in. This page is allowed, and so are
+    clients that send no `Origin` header (such as mobile apps and curl). The usual login checks still apply.
+
+    ## Deleted or deactivated accounts
+    They can't log in, call `/refresh` (401) or set a new password (403). An access token they already
+    have works until it expires (15 minutes at most). If `/refresh` returns 401, send the user to the login page.
+
     ## Response envelope
     Success: `{"message": string, "status_code": int, "data": any}` (`data` omitted when empty).
     Error: `{"message": string, "status_code": int}`.
@@ -949,7 +959,11 @@ paths:
           $ref: "#/responses/InternalError"
     delete:
       tags: ["Admin - Drivers"]
-      summary: "Delete a driver"
+      summary: "Delete a driver (soft delete, or permanent with `permanent=true`)"
+      description: |
+        By default, this only sets the driver's status to `inactive`.
+        With `permanent=true`, the driver is removed and **cannot be restored**. The driver must
+        already be `inactive` and have no trips or ledger entries. The driver's GPS data is deleted too, and they are unassigned from any car.
       security:
         - CookieAuth: []
       produces:
@@ -960,6 +974,12 @@ paths:
           required: true
           type: "integer"
           format: "int32"
+        - name: "permanent"
+          in: "query"
+          required: false
+          type: "boolean"
+          default: false
+          description: "Permanently delete the driver"
       responses:
         "200":
           description: "Driver deleted"
@@ -969,6 +989,14 @@ paths:
           $ref: "#/responses/BadRequest"
         "401":
           $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Driver not found (only with `permanent=true`)"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "409":
+          description: "Only with `permanent=true`: the driver is not `inactive`, or has trips or ledger entries. Nothing is deleted."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -1091,7 +1119,9 @@ paths:
         "404":
           $ref: "#/responses/NotFound"
         "500":
-          $ref: "#/responses/InternalError"
+          description: "Server or database error, or the picture could not be uploaded. The current picture is kept."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
 
   /admin/driver/{id}/tracking:
     get:
@@ -1345,7 +1375,11 @@ paths:
           $ref: "#/responses/InternalError"
     delete:
       tags: ["Admin - Cars"]
-      summary: "Delete a car"
+      summary: "Delete a car (soft delete, or permanent with `permanent=true`)"
+      description: |
+        By default, this only sets the car's status to `inactive`.
+        With `permanent=true`, the car is removed and **cannot be restored**. The car must
+        already be `inactive` and have no maintenance jobs.
       security:
         - CookieAuth: []
       produces:
@@ -1356,6 +1390,12 @@ paths:
           required: true
           type: "integer"
           format: "int32"
+        - name: "permanent"
+          in: "query"
+          required: false
+          type: "boolean"
+          default: false
+          description: "Permanently delete the car"
       responses:
         "200":
           description: "Car deleted"
@@ -1365,6 +1405,14 @@ paths:
           $ref: "#/responses/BadRequest"
         "401":
           $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Car not found (only with `permanent=true`)"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "409":
+          description: "Only with `permanent=true`: the car is not `inactive`, or has maintenance jobs. Nothing is deleted."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -1910,9 +1958,46 @@ paths:
           $ref: "#/responses/InternalError"
 
   /admin/income/maintenance:
+    get:
+      tags: ["Admin - Income"]
+      summary: "List maintenance jobs with their expenses and total cost"
+      description: "Newest jobs first."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - name: "car_id"
+          in: "query"
+          required: false
+          type: "integer"
+          format: "int32"
+          description: "Only return this car's jobs (defaults to all cars)"
+      responses:
+        "200":
+          description: "Maintenance jobs"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    type: "array"
+                    items:
+                      $ref: "#/definitions/MaintenanceJob"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "500":
+          $ref: "#/responses/InternalError"
     post:
       tags: ["Admin - Income"]
-      summary: "Register maintenance log"
+      summary: "Start a maintenance job"
+      description: |
+        Sets the car's status to `maintenance`. A car can have only one open job.
+        `cost` is optional; if it is above 0, it is saved as the job's first expense.
+        If anything fails, nothing is saved.
       security:
         - CookieAuth: []
       consumes:
@@ -1927,18 +2012,164 @@ paths:
             $ref: "#/definitions/MaintenanceAddition"
       responses:
         "200":
-          description: "Maintenance log created"
+          description: "Maintenance job started"
           schema:
             allOf:
               - $ref: "#/definitions/SuccessResponse"
               - type: "object"
                 properties:
                   data:
-                    $ref: "#/definitions/MaintenanceLog"
+                    $ref: "#/definitions/MaintenanceJob"
         "400":
           $ref: "#/responses/BadRequest"
         "401":
           $ref: "#/responses/Unauthorized"
+        "404":
+          $ref: "#/responses/NotFound"
+        "409":
+          description: "The car is `inactive`, or already has an open maintenance job"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /admin/income/maintenance/{id}:
+    patch:
+      tags: ["Admin - Income"]
+      summary: "Add an expense to a maintenance job, complete it, or both"
+      description: |
+        Send `expense`, `complete: true`, or both. If anything fails, nothing is saved.
+        Completing a job makes the car `available`, but only if its status is still `maintenance`.
+        Expenses can still be added to a completed job (late bills); this does not change the job's or car's status.
+        **Sending the same expense twice adds it twice.** If a request's result is unknown, check the job's expenses before retrying.
+      security:
+        - CookieAuth: []
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          type: "integer"
+          format: "int32"
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            $ref: "#/definitions/MaintenanceUpdate"
+      responses:
+        "200":
+          description: "Maintenance job updated"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/MaintenanceJob"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          $ref: "#/responses/NotFound"
+        "409":
+          description: "The job is already completed. Any `expense` in the request is **not** saved."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /admin/income/maintenance/{id}/expenses/{expenseId}:
+    patch:
+      tags: ["Admin - Income"]
+      summary: "Correct a maintenance expense"
+      description: "Send at least one field; fields left out do not change. Works on open and completed jobs."
+      security:
+        - CookieAuth: []
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          type: "integer"
+          format: "int32"
+          description: "Maintenance job id"
+        - name: "expenseId"
+          in: "path"
+          required: true
+          type: "integer"
+          format: "int32"
+          description: "The expense's `id` in the job's `expenses`"
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            $ref: "#/definitions/MaintenanceExpenseUpdate"
+      responses:
+        "200":
+          description: "Expense updated; returns the job with its new total"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/MaintenanceJob"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "This job has no expense with this id"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+    delete:
+      tags: ["Admin - Income"]
+      summary: "Delete a maintenance expense"
+      description: "**Cannot be undone.** Works on open and completed jobs."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          type: "integer"
+          format: "int32"
+          description: "Maintenance job id"
+        - name: "expenseId"
+          in: "path"
+          required: true
+          type: "integer"
+          format: "int32"
+          description: "The expense's `id` in the job's `expenses`"
+      responses:
+        "200":
+          description: "Expense deleted; returns the job with its new total"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/MaintenanceJob"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "This job has no expense with this id"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -2114,7 +2345,9 @@ paths:
         "401":
           $ref: "#/responses/Unauthorized"
         "500":
-          $ref: "#/responses/InternalError"
+          description: "Server or database error. Also returned if a receipt was attached but could not be uploaded; the expense is **not** saved, so let the user try again."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
 
   /finance/trip-expense/{id}:
     patch:
@@ -2176,7 +2409,9 @@ paths:
         "401":
           $ref: "#/responses/Unauthorized"
         "500":
-          $ref: "#/responses/InternalError"
+          description: "Server or database error. Also returned if a receipt was attached but could not be uploaded; the expense is **not** saved, so let the user try again."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
 
   /finance/driver-pay:
     post:
@@ -3058,7 +3293,7 @@ definitions:
         description: "`YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, no timezone"
   MaintenanceAddition:
     type: "object"
-    required: ["car_id", "type", "name", "cost"]
+    required: ["car_id", "type", "name"]
     properties:
       car_id:
         type: "integer"
@@ -3068,11 +3303,52 @@ definitions:
         enum: ["PREVENTIVE", "CORRECTIVE"]
       name:
         type: "string"
+        minLength: 1
+        maxLength: 50
+        description: "Cannot be blank"
       cost:
         type: "number"
         format: "double"
+        minimum: 0
+        description: "Optional first expense. Leave it out if the cost is not known yet."
       description:
         type: "string"
+  MaintenanceExpenseUpdate:
+    type: "object"
+    description: "Send at least one field"
+    properties:
+      amount:
+        type: "number"
+        format: "double"
+        minimum: 0
+        exclusiveMinimum: true
+      method:
+        type: "string"
+        maxLength: 50
+      notes:
+        type: "string"
+  MaintenanceUpdate:
+    type: "object"
+    description: "Send `expense`, `complete: true`, or both"
+    properties:
+      expense:
+        type: "object"
+        required: ["amount"]
+        properties:
+          amount:
+            type: "number"
+            format: "double"
+            minimum: 0
+            exclusiveMinimum: true
+          method:
+            type: "string"
+            maxLength: 50
+            description: "Payment method, stored as `payment_method`"
+          notes:
+            type: "string"
+            description: "What the expense was for"
+      complete:
+        type: "boolean"
   FinancialSummary:
     type: "object"
     properties:
@@ -3370,7 +3646,12 @@ definitions:
         example: "2026-11-25T10:30:00"
         description: "Timestamp without timezone"
         x-nullable: true
-  MaintenanceLog:
+      maintenance_id:
+        type: "integer"
+        format: "int32"
+        description: "The maintenance job this expense belongs to"
+        x-nullable: true
+  MaintenanceJob:
     type: "object"
     properties:
       id:
@@ -3387,6 +3668,7 @@ definitions:
       cost:
         type: "number"
         format: "double"
+        description: "Only used by older jobs; 0 for new ones. Show `total_cost` instead."
       description:
         type: "string"
       service_provider:
@@ -3402,6 +3684,24 @@ definitions:
         example: "2026-11-25T10:30:00"
         description: "Timestamp without timezone"
         x-nullable: true
+      status:
+        type: "string"
+        enum: ["OPEN", "COMPLETED"]
+      completed_at:
+        type: "string"
+        example: "2026-11-25T10:30:00"
+        description: "Timestamp without timezone. `null` for open jobs and for older jobs that were marked as completed automatically."
+        x-nullable: true
+      total_cost:
+        type: "number"
+        format: "double"
+        description: "`cost` plus all of the job's expenses"
+      expenses:
+        type: "array"
+        description: "`null` if the job has no linked expenses"
+        x-nullable: true
+        items:
+          $ref: "#/definitions/TransactionRecord"
   TripExpenseRecord:
     type: "object"
     properties:

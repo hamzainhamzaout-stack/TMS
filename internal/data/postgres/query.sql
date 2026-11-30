@@ -142,6 +142,25 @@ UPDATE driver
 SET status = 'inactive'
 WHERE id = $1;
 
+-- Locking the driver stops new trips and ledger entries from being added
+-- until the transaction ends.
+-- name: LockDriver :one
+SELECT status FROM driver
+WHERE id = $1
+FOR UPDATE;
+
+-- name: DriverHasHistory :one
+SELECT (
+    EXISTS (SELECT 1 FROM trip WHERE trip.driver_id = sqlc.arg('driver_id'))
+    OR EXISTS (SELECT 1 FROM driver_ledger WHERE driver_ledger.driver_id = sqlc.arg('driver_id'))
+)::bool AS has_history;
+
+-- Also deletes the driver's trips, ledger and GPS data (ON DELETE CASCADE).
+-- Always check DriverHasHistory first, in the same transaction as LockDriver.
+-- name: PermanentlyDeleteDriver :exec
+DELETE FROM driver
+WHERE id = $1;
+
 -- name: ListDrivers :many
 SELECT *
 FROM driver;
@@ -198,6 +217,20 @@ RETURNING *;
 -- name: DeleteCar :exec
 UPDATE cars
 SET status = 'inactive'
+WHERE id = $1;
+
+-- name: LockCar :one
+SELECT status FROM cars
+WHERE id = $1
+FOR UPDATE;
+
+-- name: CarHasMaintenance :one
+SELECT EXISTS (SELECT 1 FROM maintenance_logs WHERE car_id = $1);
+
+-- maintenance_logs.car_id has no foreign key, so always check CarHasMaintenance
+-- first, in the same transaction as LockCar.
+-- name: PermanentlyDeleteCar :exec
+DELETE FROM cars
 WHERE id = $1;
 
 -- name: ChangeCarDriver :exec
@@ -383,6 +416,63 @@ WHERE id = $1;
 INSERT INTO maintenance_logs (car_id, maintenance_type, cost, description, maintenance_name)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
+
+-- name: CreateMaintenanceExpense :exec
+INSERT INTO transactions (maintenance_id, amount, category, payment_method, handled_by, notes, transaction_date)
+VALUES (
+    sqlc.arg('maintenance_id')::int,
+    sqlc.arg('amount'),
+    'EXPENSE_MAINTENANCE',
+    sqlc.arg('payment_method'),
+    sqlc.arg('handled_by'),
+    sqlc.arg('notes'),
+    CURRENT_TIMESTAMP
+);
+
+-- name: ListMaintenanceExpenses :many
+SELECT * FROM transactions
+WHERE maintenance_id = ANY(sqlc.arg('job_ids')::int[])
+ORDER BY id;
+
+-- Jobs created before migration 00017 keep their price in cost and have no
+-- linked transactions. Newer jobs have cost 0, so nothing is counted twice.
+-- name: GetMaintenanceJob :one
+SELECT m.*, (m.cost + COALESCE(SUM(t.amount), 0))::float8 AS total_cost
+FROM maintenance_logs m
+LEFT JOIN transactions t ON t.maintenance_id = m.id
+WHERE m.id = $1
+GROUP BY m.id;
+
+-- name: ListMaintenanceJobs :many
+SELECT m.*, (m.cost + COALESCE(SUM(t.amount), 0))::float8 AS total_cost
+FROM maintenance_logs m
+LEFT JOIN transactions t ON t.maintenance_id = m.id
+WHERE sqlc.narg('car_id')::int IS NULL OR m.car_id = sqlc.narg('car_id')::int
+GROUP BY m.id
+ORDER BY m.id DESC;
+
+-- name: CompleteMaintenanceJob :execrows
+UPDATE maintenance_logs
+SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status = 'OPEN';
+
+-- The expense must belong to the job, so no other transaction can be changed.
+-- name: UpdateMaintenanceExpense :execrows
+UPDATE transactions
+SET
+    amount = COALESCE(sqlc.narg('amount')::numeric, amount),
+    payment_method = COALESCE(sqlc.narg('payment_method'), payment_method),
+    notes = COALESCE(sqlc.narg('notes'), notes)
+WHERE id = sqlc.arg('id') AND maintenance_id = sqlc.arg('maintenance_id')::int;
+
+-- name: DeleteMaintenanceExpense :execrows
+DELETE FROM transactions
+WHERE id = sqlc.arg('id') AND maintenance_id = sqlc.arg('maintenance_id')::int;
+
+-- name: ReleaseCarFromMaintenance :exec
+UPDATE cars
+SET status = 'available'
+WHERE id = $1 AND status = 'maintenance';
 
 -- name: GetFinancialSummary :one
 -- TODO: maintenance_cost should be calculated from the maintenance_logs table.

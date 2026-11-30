@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Robotech-Org/driver-management/internal/config"
 	"github.com/Robotech-Org/driver-management/internal/data/dm_svc_db"
@@ -18,7 +20,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-var ErrDriverNotFound = errors.New("driver not found")
+var (
+	ErrDriverNotFound             = errors.New("driver not found")
+	ErrDriverNotInactive          = errors.New("only inactive drivers can be permanently deleted")
+	ErrDriverHasHistory           = errors.New("this driver has trips or ledger entries and cannot be permanently deleted")
+	ErrCarNotFound                = errors.New("car not found")
+	ErrCarInactive                = errors.New("this car is inactive")
+	ErrCarNotInactive             = errors.New("only inactive cars can be permanently deleted")
+	ErrCarHasHistory              = errors.New("this car has maintenance jobs and cannot be permanently deleted")
+	ErrInvalidMaintenance         = errors.New("invalid maintenance")
+	ErrMaintenanceNotFound        = errors.New("maintenance job not found")
+	ErrMaintenanceOpen            = errors.New("this car already has an open maintenance job")
+	ErrMaintenanceCompleted       = errors.New("maintenance job is already completed")
+	ErrMaintenanceExpenseNotFound = errors.New("maintenance expense not found")
+)
+
+// MaintenanceJob is a maintenance log with its total cost and linked expenses.
+type MaintenanceJob struct {
+	dm_svc_db.GetMaintenanceJobRow
+	Expenses []dm_svc_db.Transaction `json:"expenses"`
+}
 
 type DriverService struct {
 	logger  *slog.Logger
@@ -103,6 +124,44 @@ func (s *DriverService) GetDriverDetail(ctx context.Context, driverID int32) (dm
 func (s *DriverService) DeleteDriver(ctx context.Context, driverID int32) error {
 	s.logger.Info("Deleting driver", "driverID", driverID)
 	return s.queries.DeleteDriver(ctx, driverID)
+}
+
+// PermanentlyDeleteDriver removes an inactive driver who has no trips or ledger
+// entries. Those are refused because the database would delete them too.
+func (s *DriverService) PermanentlyDeleteDriver(ctx context.Context, driverID int32) error {
+	tx, err := s.cfg.DB.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.queries.WithTx(tx)
+
+	// Lock before checking, so a trip added in between cannot be deleted too.
+	status, err := qtx.LockDriver(ctx, driverID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrDriverNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("failed to lock driver: %w", err)
+	}
+	if status != "inactive" {
+		return ErrDriverNotInactive
+	}
+	hasHistory, err := qtx.DriverHasHistory(ctx, driverID)
+	if err != nil {
+		return fmt.Errorf("failed to check driver history: %w", err)
+	}
+	if hasHistory {
+		return ErrDriverHasHistory
+	}
+
+	if err := qtx.PermanentlyDeleteDriver(ctx, driverID); err != nil {
+		return fmt.Errorf("failed to permanently delete driver: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return nil
 }
 
 func (s *DriverService) GetDriverLedger(ctx context.Context, driverID int32) ([]dm_svc_db.DriverLedger, error) {
@@ -268,6 +327,43 @@ func (s *DriverService) UpdateCarStatus(ctx context.Context, carID int32, carSta
 func (s *DriverService) DeleteCar(ctx context.Context, carID int32) error {
 	s.logger.Info("Deleting car", "carID", carID)
 	return s.queries.DeleteCar(ctx, carID)
+}
+
+// PermanentlyDeleteCar removes an inactive car that has no maintenance jobs.
+func (s *DriverService) PermanentlyDeleteCar(ctx context.Context, carID int32) error {
+	tx, err := s.cfg.DB.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.queries.WithTx(tx)
+
+	// RegisterMaintenanceService takes the same lock before it adds a job.
+	status, err := qtx.LockCar(ctx, carID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCarNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("failed to lock car: %w", err)
+	}
+	if status == nil || *status != string(domain.Inactive) {
+		return ErrCarNotInactive
+	}
+	hasMaintenance, err := qtx.CarHasMaintenance(ctx, carID)
+	if err != nil {
+		return fmt.Errorf("failed to check car maintenance: %w", err)
+	}
+	if hasMaintenance {
+		return ErrCarHasHistory
+	}
+
+	if err := qtx.PermanentlyDeleteCar(ctx, carID); err != nil {
+		return fmt.Errorf("failed to permanently delete car: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return nil
 }
 
 func (s *DriverService) ChangeCarDriver(ctx context.Context, driverID int32, carID int32) error {
@@ -619,7 +715,8 @@ func (s *DriverService) UpdateSettlementPaymentService(ctx context.Context, tran
 	return updatedTx, nil
 }
 
-func (s *DriverService) RegisterMaintenanceService(ctx context.Context, maintenance domain.MaintenanceAddition) (dm_svc_db.MaintenanceLog, error) {
+// RegisterMaintenanceService starts a maintenance job and puts the car in maintenance.
+func (s *DriverService) RegisterMaintenanceService(ctx context.Context, maintenance domain.MaintenanceAddition, userID uuid.UUID) (MaintenanceJob, error) {
 	var maintenanceType dm_svc_db.MaintenanceType
 	switch maintenance.Type {
 	case "CORRECTIVE":
@@ -627,34 +724,259 @@ func (s *DriverService) RegisterMaintenanceService(ctx context.Context, maintena
 	case "PREVENTIVE":
 		maintenanceType = dm_svc_db.MaintenanceTypePREVENTIVE
 	default:
-		return dm_svc_db.MaintenanceLog{}, fmt.Errorf("invalid maintenance type: %s", maintenance.Type)
+		return MaintenanceJob{}, fmt.Errorf("%w: type must be PREVENTIVE or CORRECTIVE", ErrInvalidMaintenance)
 	}
-	maintenanceInfo, err := s.queries.CreateMaintenance(ctx, dm_svc_db.CreateMaintenanceParams{
+	name := strings.TrimSpace(maintenance.Name)
+	if name == "" || utf8.RuneCountInString(name) > 50 {
+		return MaintenanceJob{}, fmt.Errorf("%w: name must be 1 to 50 characters", ErrInvalidMaintenance)
+	}
+	if maintenance.Cost < 0 {
+		return MaintenanceJob{}, fmt.Errorf("%w: cost cannot be negative", ErrInvalidMaintenance)
+	}
+
+	tx, err := s.cfg.DB.Begin(ctx)
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.queries.WithTx(tx)
+
+	currentStatus, err := qtx.LockCar(ctx, maintenance.CarID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MaintenanceJob{}, ErrCarNotFound
+	}
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to lock car: %w", err)
+	}
+	// Otherwise, completing the job would make a deleted car available again.
+	if currentStatus != nil && *currentStatus == string(domain.Inactive) {
+		return MaintenanceJob{}, ErrCarInactive
+	}
+
+	status := string(domain.Maintenance)
+	_, err = qtx.UpdateCarStatus(ctx, dm_svc_db.UpdateCarStatusParams{
+		ID:     maintenance.CarID,
+		Status: &status,
+	})
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to update car status: %w", err)
+	}
+
+	// Cost stays 0: the job's total comes from its linked expenses.
+	created, err := qtx.CreateMaintenance(ctx, dm_svc_db.CreateMaintenanceParams{
 		CarID:           maintenance.CarID,
 		MaintenanceType: maintenanceType,
-		Cost:            maintenance.Cost,
-		MaintenanceName: maintenance.Name,
+		MaintenanceName: name,
 		Description:     maintenance.Description,
 	})
 	if err != nil {
-		return dm_svc_db.MaintenanceLog{}, fmt.Errorf("failed to create maintenance record: %v", err)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "one_open_maintenance_per_car" {
+			return MaintenanceJob{}, ErrMaintenanceOpen
+		}
+		return MaintenanceJob{}, fmt.Errorf("failed to create maintenance record: %w", err)
 	}
 
-	_, err = s.UpdateCarStatus(ctx, maintenance.CarID, domain.Maintenance)
+	if maintenance.Cost > 0 {
+		err = addMaintenanceExpense(ctx, qtx, created.ID, domain.MaintenanceExpense{
+			Amount: maintenance.Cost,
+			Notes:  "Initial maintenance cost",
+		}, userID)
+		if err != nil {
+			return MaintenanceJob{}, err
+		}
+	}
+
+	job, err := getMaintenanceJob(ctx, qtx, created.ID)
 	if err != nil {
-		return dm_svc_db.MaintenanceLog{}, fmt.Errorf("failed to update car status: %v", err)
+		return MaintenanceJob{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return job, nil
+}
+
+// UpdateMaintenanceService adds an expense, completes the job, or does both.
+// Expenses can still be added to a completed job, because bills can arrive late.
+func (s *DriverService) UpdateMaintenanceService(ctx context.Context, jobID int32, update domain.MaintenanceUpdate, userID uuid.UUID) (MaintenanceJob, error) {
+	if update.Expense == nil && !update.Complete {
+		return MaintenanceJob{}, fmt.Errorf("%w: send an expense, complete: true, or both", ErrInvalidMaintenance)
+	}
+	if update.Expense != nil {
+		if update.Expense.Amount <= 0 {
+			return MaintenanceJob{}, fmt.Errorf("%w: expense amount must be greater than 0", ErrInvalidMaintenance)
+		}
+		if utf8.RuneCountInString(update.Expense.Method) > 50 {
+			return MaintenanceJob{}, fmt.Errorf("%w: expense method must be at most 50 characters", ErrInvalidMaintenance)
+		}
 	}
 
-	txRecord, err := s.queries.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
-		Category: dm_svc_db.TransactionCategoryEXPENSEMAINTENANCE,
-		Amount:   maintenance.Cost,
+	tx, err := s.cfg.DB.Begin(ctx)
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.queries.WithTx(tx)
+
+	job, err := qtx.GetMaintenanceJob(ctx, jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MaintenanceJob{}, ErrMaintenanceNotFound
+	}
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to get maintenance job: %w", err)
+	}
+
+	if update.Expense != nil {
+		if err := addMaintenanceExpense(ctx, qtx, jobID, *update.Expense, userID); err != nil {
+			return MaintenanceJob{}, err
+		}
+	}
+
+	if update.Complete {
+		// Update the car before the job, in the same order as
+		// RegisterMaintenanceService, to avoid a deadlock between the two.
+		if err := qtx.ReleaseCarFromMaintenance(ctx, job.CarID); err != nil {
+			return MaintenanceJob{}, fmt.Errorf("failed to update car status: %w", err)
+		}
+		completed, err := qtx.CompleteMaintenanceJob(ctx, jobID)
+		if err != nil {
+			return MaintenanceJob{}, fmt.Errorf("failed to complete maintenance job: %w", err)
+		}
+		if completed == 0 {
+			return MaintenanceJob{}, ErrMaintenanceCompleted
+		}
+	}
+
+	updated, err := getMaintenanceJob(ctx, qtx, jobID)
+	if err != nil {
+		return MaintenanceJob{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return updated, nil
+}
+
+// UpdateMaintenanceExpenseService corrects an expense on an open or completed job.
+func (s *DriverService) UpdateMaintenanceExpenseService(ctx context.Context, jobID, expenseID int32, update domain.MaintenanceExpenseUpdate) (MaintenanceJob, error) {
+	if update.Amount == nil && update.Method == nil && update.Notes == nil {
+		return MaintenanceJob{}, fmt.Errorf("%w: send amount, method or notes", ErrInvalidMaintenance)
+	}
+	if update.Amount != nil && *update.Amount <= 0 {
+		return MaintenanceJob{}, fmt.Errorf("%w: expense amount must be greater than 0", ErrInvalidMaintenance)
+	}
+	if update.Method != nil && utf8.RuneCountInString(*update.Method) > 50 {
+		return MaintenanceJob{}, fmt.Errorf("%w: expense method must be at most 50 characters", ErrInvalidMaintenance)
+	}
+
+	var amount decimal.NullDecimal
+	if update.Amount != nil {
+		amount = decimal.NullDecimal{Decimal: decimal.NewFromFloat(*update.Amount), Valid: true}
+	}
+	return s.changeMaintenanceExpense(ctx, jobID, func(q *dm_svc_db.Queries) (int64, error) {
+		return q.UpdateMaintenanceExpense(ctx, dm_svc_db.UpdateMaintenanceExpenseParams{
+			Amount:        amount,
+			PaymentMethod: update.Method,
+			Notes:         update.Notes,
+			ID:            expenseID,
+			MaintenanceID: jobID,
+		})
+	})
+}
+
+// DeleteMaintenanceExpenseService removes an expense from an open or completed job.
+func (s *DriverService) DeleteMaintenanceExpenseService(ctx context.Context, jobID, expenseID int32) (MaintenanceJob, error) {
+	return s.changeMaintenanceExpense(ctx, jobID, func(q *dm_svc_db.Queries) (int64, error) {
+		return q.DeleteMaintenanceExpense(ctx, dm_svc_db.DeleteMaintenanceExpenseParams{
+			ID:            expenseID,
+			MaintenanceID: jobID,
+		})
+	})
+}
+
+// changeMaintenanceExpense runs change in a transaction and returns the updated
+// job. change returns the number of expenses it changed; 0 means not found.
+func (s *DriverService) changeMaintenanceExpense(ctx context.Context, jobID int32, change func(*dm_svc_db.Queries) (int64, error)) (MaintenanceJob, error) {
+	tx, err := s.cfg.DB.Begin(ctx)
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.queries.WithTx(tx)
+
+	changed, err := change(qtx)
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to change maintenance expense: %w", err)
+	}
+	if changed == 0 {
+		return MaintenanceJob{}, ErrMaintenanceExpenseNotFound
+	}
+
+	job, err := getMaintenanceJob(ctx, qtx, jobID)
+	if err != nil {
+		return MaintenanceJob{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return job, nil
+}
+
+// ListMaintenanceService returns the newest jobs first. A nil carID means all cars.
+func (s *DriverService) ListMaintenanceService(ctx context.Context, carID *int32) ([]MaintenanceJob, error) {
+	rows, err := s.queries.ListMaintenanceJobs(ctx, carID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list maintenance jobs: %w", err)
+	}
+
+	jobIDs := make([]int32, len(rows))
+	for i, row := range rows {
+		jobIDs[i] = row.ID
+	}
+	expenses, err := s.queries.ListMaintenanceExpenses(ctx, jobIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list maintenance expenses: %w", err)
+	}
+	expensesByJob := make(map[int32][]dm_svc_db.Transaction)
+	for _, expense := range expenses {
+		expensesByJob[*expense.MaintenanceID] = append(expensesByJob[*expense.MaintenanceID], expense)
+	}
+
+	jobs := make([]MaintenanceJob, len(rows))
+	for i, row := range rows {
+		jobs[i] = MaintenanceJob{
+			GetMaintenanceJobRow: dm_svc_db.GetMaintenanceJobRow(row),
+			Expenses:             expensesByJob[row.ID],
+		}
+	}
+	return jobs, nil
+}
+
+func addMaintenanceExpense(ctx context.Context, q *dm_svc_db.Queries, jobID int32, expense domain.MaintenanceExpense, userID uuid.UUID) error {
+	err := q.CreateMaintenanceExpense(ctx, dm_svc_db.CreateMaintenanceExpenseParams{
+		MaintenanceID: jobID,
+		Amount:        expense.Amount,
+		PaymentMethod: expense.Method,
+		HandledBy:     pgtype.UUID{Bytes: userID, Valid: true},
+		Notes:         &expense.Notes,
 	})
 	if err != nil {
-		return dm_svc_db.MaintenanceLog{}, fmt.Errorf("failed to create transaction record: %v", err)
+		return fmt.Errorf("failed to create maintenance expense: %w", err)
 	}
-	s.logger.Info("Transaction created successfully", "transaction_id", txRecord.ID)
+	return nil
+}
 
-	return maintenanceInfo, nil
+func getMaintenanceJob(ctx context.Context, q *dm_svc_db.Queries, jobID int32) (MaintenanceJob, error) {
+	row, err := q.GetMaintenanceJob(ctx, jobID)
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to get maintenance job: %w", err)
+	}
+	expenses, err := q.ListMaintenanceExpenses(ctx, []int32{jobID})
+	if err != nil {
+		return MaintenanceJob{}, fmt.Errorf("failed to list maintenance expenses: %w", err)
+	}
+	return MaintenanceJob{GetMaintenanceJobRow: row, Expenses: expenses}, nil
 }
 
 func toFloat64(v interface{}) (float64, error) {

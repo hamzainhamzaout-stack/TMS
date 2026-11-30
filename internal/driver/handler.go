@@ -163,15 +163,28 @@ func (h *DriverHandler) GetDriverDetail(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *DriverHandler) DeleteDriver(w http.ResponseWriter, r *http.Request) {
-	driverID, err := strconv.Atoi(chi.URLParam(r, "id"))
+	driverID, err := parseIDParam(r, "id")
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-	err = h.service.DeleteDriver(r.Context(), int32(driverID))
+	permanent, err := isPermanentDelete(r)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
+	}
+	if permanent {
+		err = h.service.PermanentlyDeleteDriver(r.Context(), driverID)
+	} else {
+		err = h.service.DeleteDriver(r.Context(), driverID)
+	}
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	if permanent {
+		userID, _ := auth.GetUserIDFromContext(r.Context())
+		h.logger.Info("Driver permanently deleted", "driverID", driverID, "userID", userID)
 	}
 	responses.SuccessJSONResponse("deleted successfully", nil, http.StatusOK, w)
 }
@@ -292,15 +305,28 @@ func (h *DriverHandler) UpdateCarStatus(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *DriverHandler) DeleteCar(w http.ResponseWriter, r *http.Request) {
-	carID, err := strconv.Atoi(chi.URLParam(r, "id"))
+	carID, err := parseIDParam(r, "id")
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-	err = h.service.DeleteCar(r.Context(), int32(carID))
+	permanent, err := isPermanentDelete(r)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
+	}
+	if permanent {
+		err = h.service.PermanentlyDeleteCar(r.Context(), carID)
+	} else {
+		err = h.service.DeleteCar(r.Context(), carID)
+	}
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	if permanent {
+		userID, _ := auth.GetUserIDFromContext(r.Context())
+		h.logger.Info("Car permanently deleted", "carID", carID, "userID", userID)
 	}
 	responses.SuccessJSONResponse("deleted successfully", nil, http.StatusOK, w)
 }
@@ -867,17 +893,167 @@ func (h *DriverHandler) RegisterFinalPayment(w http.ResponseWriter, r *http.Requ
 func (h *DriverHandler) RegisterMaintenance(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("Registering maintenance")
 
+	userID, ok := auth.GetUserIDFromContext(r.Context())
+	if !ok {
+		responses.ErrorJSONResponse(errors.New("authentication required"), http.StatusUnauthorized, w, nil)
+		return
+	}
+	handledBy, err := uuid.Parse(userID)
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid user ID in token"), http.StatusInternalServerError, w, nil)
+		return
+	}
+
 	var req domain.MaintenanceAddition
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-	maintenance, err := h.service.RegisterMaintenanceService(r.Context(), req)
+	maintenance, err := h.service.RegisterMaintenanceService(r.Context(), req, handledBy)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("maintenance created successfully", maintenance, http.StatusOK, w)
+}
+
+func (h *DriverHandler) UpdateMaintenance(w http.ResponseWriter, r *http.Request) {
+	h.logger.Info("Updating maintenance")
+
+	userID, ok := auth.GetUserIDFromContext(r.Context())
+	if !ok {
+		responses.ErrorJSONResponse(errors.New("authentication required"), http.StatusUnauthorized, w, nil)
+		return
+	}
+	handledBy, err := uuid.Parse(userID)
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid user ID in token"), http.StatusInternalServerError, w, nil)
+		return
+	}
+
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	var req domain.MaintenanceUpdate
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	maintenance, err := h.service.UpdateMaintenanceService(r.Context(), id, req, handledBy)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("maintenance updated successfully", maintenance, http.StatusOK, w)
+}
+
+func (h *DriverHandler) UpdateMaintenanceExpense(w http.ResponseWriter, r *http.Request) {
+	jobID, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	expenseID, err := parseIDParam(r, "expenseId")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	var req domain.MaintenanceExpenseUpdate
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	maintenance, err := h.service.UpdateMaintenanceExpenseService(r.Context(), jobID, expenseID, req)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	userID, _ := auth.GetUserIDFromContext(r.Context())
+	h.logger.Info("Maintenance expense updated", "jobID", jobID, "expenseID", expenseID, "userID", userID)
+	responses.SuccessJSONResponse("maintenance expense updated successfully", maintenance, http.StatusOK, w)
+}
+
+func (h *DriverHandler) DeleteMaintenanceExpense(w http.ResponseWriter, r *http.Request) {
+	jobID, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	expenseID, err := parseIDParam(r, "expenseId")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	maintenance, err := h.service.DeleteMaintenanceExpenseService(r.Context(), jobID, expenseID)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	userID, _ := auth.GetUserIDFromContext(r.Context())
+	h.logger.Info("Maintenance expense deleted", "jobID", jobID, "expenseID", expenseID, "userID", userID)
+	responses.SuccessJSONResponse("maintenance expense deleted successfully", maintenance, http.StatusOK, w)
+}
+
+func (h *DriverHandler) ListMaintenance(w http.ResponseWriter, r *http.Request) {
+	h.logger.Info("Listing maintenance")
+
+	var carID *int32
+	if value := r.URL.Query().Get("car_id"); value != "" {
+		parsed, err := strconv.ParseInt(value, 10, 32)
+		if err != nil {
+			responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+			return
+		}
+		id := int32(parsed)
+		carID = &id
+	}
+
+	jobs, err := h.service.ListMaintenanceService(r.Context(), carID)
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return
 	}
-	responses.SuccessJSONResponse("maintenance created successfully", maintenance, http.StatusOK, w)
+	responses.SuccessJSONResponse("maintenance retrieved successfully", jobs, http.StatusOK, w)
+}
+
+// parseIDParam rejects ids that do not fit in an int32. Converting them with
+// int32() instead would turn them into a different id.
+func parseIDParam(r *http.Request, name string) (int32, error) {
+	id, err := strconv.ParseInt(chi.URLParam(r, name), 10, 32)
+	return int32(id), err
+}
+
+// isPermanentDelete reads ?permanent=. Without it, deletes are soft deletes.
+func isPermanentDelete(r *http.Request) (bool, error) {
+	value := r.URL.Query().Get("permanent")
+	if value == "" {
+		return false, nil
+	}
+	return strconv.ParseBool(value)
+}
+
+func errorStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrInvalidMaintenance):
+		return http.StatusBadRequest
+	case errors.Is(err, ErrDriverNotFound),
+		errors.Is(err, ErrCarNotFound),
+		errors.Is(err, ErrMaintenanceNotFound),
+		errors.Is(err, ErrMaintenanceExpenseNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrDriverNotInactive),
+		errors.Is(err, ErrDriverHasHistory),
+		errors.Is(err, ErrCarInactive),
+		errors.Is(err, ErrCarNotInactive),
+		errors.Is(err, ErrCarHasHistory),
+		errors.Is(err, ErrMaintenanceOpen),
+		errors.Is(err, ErrMaintenanceCompleted):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func (h *DriverHandler) GetFinancialSummary(w http.ResponseWriter, r *http.Request) {

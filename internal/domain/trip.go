@@ -38,11 +38,31 @@ type Transaction struct {
 }
 
 type MaintenanceAddition struct {
-	CarID       int32   `json:"car_id"`
-	Type        string  `json:"type"`
-	Name        string  `json:"name"`
+	CarID int32  `json:"car_id"`
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	// Cost is optional. If set, it becomes the job's first expense.
 	Cost        float64 `json:"cost"`
 	Description string  `json:"description"`
+}
+
+type MaintenanceExpense struct {
+	Amount float64 `json:"amount"`
+	Method string  `json:"method"`
+	Notes  string  `json:"notes"`
+}
+
+// MaintenanceExpenseUpdate corrects an expense. Fields left out keep their value.
+type MaintenanceExpenseUpdate struct {
+	Amount *float64 `json:"amount"`
+	Method *string  `json:"method"`
+	Notes  *string  `json:"notes"`
+}
+
+// MaintenanceUpdate adds an expense to a job, completes the job, or both.
+type MaintenanceUpdate struct {
+	Expense  *MaintenanceExpense `json:"expense"`
+	Complete bool                `json:"complete"`
 }
 
 type FinancialSummary struct {

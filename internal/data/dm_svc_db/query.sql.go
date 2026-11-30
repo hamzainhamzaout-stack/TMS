@@ -51,6 +51,17 @@ func (q *Queries) BlacklistToken(ctx context.Context, token string) error {
 	return err
 }
 
+const carHasMaintenance = `-- name: CarHasMaintenance :one
+SELECT EXISTS (SELECT 1 FROM maintenance_logs WHERE car_id = $1)
+`
+
+func (q *Queries) CarHasMaintenance(ctx context.Context, carID int32) (bool, error) {
+	row := q.db.QueryRow(ctx, carHasMaintenance, carID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const changeCarDriver = `-- name: ChangeCarDriver :exec
 UPDATE cars
 SET current_driver_id = $1
@@ -66,6 +77,20 @@ type ChangeCarDriverParams struct {
 func (q *Queries) ChangeCarDriver(ctx context.Context, arg ChangeCarDriverParams) error {
 	_, err := q.db.Exec(ctx, changeCarDriver, arg.CurrentDriverID, arg.ID)
 	return err
+}
+
+const completeMaintenanceJob = `-- name: CompleteMaintenanceJob :execrows
+UPDATE maintenance_logs
+SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status = 'OPEN'
+`
+
+func (q *Queries) CompleteMaintenanceJob(ctx context.Context, id int32) (int64, error) {
+	result, err := q.db.Exec(ctx, completeMaintenanceJob, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const createCar = `-- name: CreateCar :one
@@ -173,7 +198,7 @@ func (q *Queries) CreateExpenseType(ctx context.Context, name string) (Expense, 
 const createMaintenance = `-- name: CreateMaintenance :one
 INSERT INTO maintenance_logs (car_id, maintenance_type, cost, description, maintenance_name)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, car_id, maintenance_type, maintenance_name, cost, description, service_provider, service_date, created_at
+RETURNING id, car_id, maintenance_type, maintenance_name, cost, description, service_provider, service_date, created_at, status, completed_at
 `
 
 type CreateMaintenanceParams struct {
@@ -203,8 +228,42 @@ func (q *Queries) CreateMaintenance(ctx context.Context, arg CreateMaintenancePa
 		&i.ServiceProvider,
 		&i.ServiceDate,
 		&i.CreatedAt,
+		&i.Status,
+		&i.CompletedAt,
 	)
 	return i, err
+}
+
+const createMaintenanceExpense = `-- name: CreateMaintenanceExpense :exec
+INSERT INTO transactions (maintenance_id, amount, category, payment_method, handled_by, notes, transaction_date)
+VALUES (
+    $1::int,
+    $2,
+    'EXPENSE_MAINTENANCE',
+    $3,
+    $4,
+    $5,
+    CURRENT_TIMESTAMP
+)
+`
+
+type CreateMaintenanceExpenseParams struct {
+	MaintenanceID int32       `json:"maintenance_id"`
+	Amount        float64     `json:"amount"`
+	PaymentMethod string      `json:"payment_method"`
+	HandledBy     pgtype.UUID `json:"handled_by"`
+	Notes         *string     `json:"notes"`
+}
+
+func (q *Queries) CreateMaintenanceExpense(ctx context.Context, arg CreateMaintenanceExpenseParams) error {
+	_, err := q.db.Exec(ctx, createMaintenanceExpense,
+		arg.MaintenanceID,
+		arg.Amount,
+		arg.PaymentMethod,
+		arg.HandledBy,
+		arg.Notes,
+	)
+	return err
 }
 
 const createOTP = `-- name: CreateOTP :one
@@ -266,7 +325,7 @@ INSERT INTO transactions (
     transaction_date
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8
-) RETURNING id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at
+) RETURNING id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at, maintenance_id
 `
 
 type CreateTransactionParams struct {
@@ -303,6 +362,7 @@ func (q *Queries) CreateTransaction(ctx context.Context, arg CreateTransactionPa
 		&i.Notes,
 		&i.TransactionDate,
 		&i.CreatedAt,
+		&i.MaintenanceID,
 	)
 	return i, err
 }
@@ -489,6 +549,24 @@ func (q *Queries) DeleteExpenseType(ctx context.Context, id int32) error {
 	return err
 }
 
+const deleteMaintenanceExpense = `-- name: DeleteMaintenanceExpense :execrows
+DELETE FROM transactions
+WHERE id = $1 AND maintenance_id = $2::int
+`
+
+type DeleteMaintenanceExpenseParams struct {
+	ID            int32 `json:"id"`
+	MaintenanceID int32 `json:"maintenance_id"`
+}
+
+func (q *Queries) DeleteMaintenanceExpense(ctx context.Context, arg DeleteMaintenanceExpenseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMaintenanceExpense, arg.ID, arg.MaintenanceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteRole = `-- name: DeleteRole :exec
 DELETE FROM role
 WHERE id = $1
@@ -525,6 +603,20 @@ WHERE id = $1
 func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteUser, id)
 	return err
+}
+
+const driverHasHistory = `-- name: DriverHasHistory :one
+SELECT (
+    EXISTS (SELECT 1 FROM trip WHERE trip.driver_id = $1)
+    OR EXISTS (SELECT 1 FROM driver_ledger WHERE driver_ledger.driver_id = $1)
+)::bool AS has_history
+`
+
+func (q *Queries) DriverHasHistory(ctx context.Context, driverID int32) (bool, error) {
+	row := q.db.QueryRow(ctx, driverHasHistory, driverID)
+	var has_history bool
+	err := row.Scan(&has_history)
+	return has_history, err
 }
 
 const driverLedger = `-- name: DriverLedger :one
@@ -784,6 +876,51 @@ func (q *Queries) GetFinancialSummary(ctx context.Context) (GetFinancialSummaryR
 	return i, err
 }
 
+const getMaintenanceJob = `-- name: GetMaintenanceJob :one
+SELECT m.id, m.car_id, m.maintenance_type, m.maintenance_name, m.cost, m.description, m.service_provider, m.service_date, m.created_at, m.status, m.completed_at, (m.cost + COALESCE(SUM(t.amount), 0))::float8 AS total_cost
+FROM maintenance_logs m
+LEFT JOIN transactions t ON t.maintenance_id = m.id
+WHERE m.id = $1
+GROUP BY m.id
+`
+
+type GetMaintenanceJobRow struct {
+	ID              int32            `json:"id"`
+	CarID           int32            `json:"car_id"`
+	MaintenanceType MaintenanceType  `json:"maintenance_type"`
+	MaintenanceName string           `json:"maintenance_name"`
+	Cost            float64          `json:"cost"`
+	Description     string           `json:"description"`
+	ServiceProvider *string          `json:"service_provider"`
+	ServiceDate     pgtype.Date      `json:"service_date"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	Status          string           `json:"status"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	TotalCost       float64          `json:"total_cost"`
+}
+
+// Jobs created before migration 00017 keep their price in cost and have no
+// linked transactions. Newer jobs have cost 0, so nothing is counted twice.
+func (q *Queries) GetMaintenanceJob(ctx context.Context, id int32) (GetMaintenanceJobRow, error) {
+	row := q.db.QueryRow(ctx, getMaintenanceJob, id)
+	var i GetMaintenanceJobRow
+	err := row.Scan(
+		&i.ID,
+		&i.CarID,
+		&i.MaintenanceType,
+		&i.MaintenanceName,
+		&i.Cost,
+		&i.Description,
+		&i.ServiceProvider,
+		&i.ServiceDate,
+		&i.CreatedAt,
+		&i.Status,
+		&i.CompletedAt,
+		&i.TotalCost,
+	)
+	return i, err
+}
+
 const getMyRole = `-- name: GetMyRole :one
 SELECT
   r.id,
@@ -851,7 +988,7 @@ func (q *Queries) GetRoles(ctx context.Context) ([]Role, error) {
 }
 
 const getTransaction = `-- name: GetTransaction :one
-SELECT id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at FROM transactions WHERE id = $1
+SELECT id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at, maintenance_id FROM transactions WHERE id = $1
 `
 
 func (q *Queries) GetTransaction(ctx context.Context, id int32) (Transaction, error) {
@@ -868,6 +1005,7 @@ func (q *Queries) GetTransaction(ctx context.Context, id int32) (Transaction, er
 		&i.Notes,
 		&i.TransactionDate,
 		&i.CreatedAt,
+		&i.MaintenanceID,
 	)
 	return i, err
 }
@@ -1022,7 +1160,7 @@ func (q *Queries) GetTripProfitability(ctx context.Context, id int32) (GetTripPr
 }
 
 const getTripTransactionDetail = `-- name: GetTripTransactionDetail :one
-SELECT id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at
+SELECT id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at, maintenance_id
 FROM transactions
 WHERE trip_id = $1
 `
@@ -1041,6 +1179,7 @@ func (q *Queries) GetTripTransactionDetail(ctx context.Context, tripID *int32) (
 		&i.Notes,
 		&i.TransactionDate,
 		&i.CreatedAt,
+		&i.MaintenanceID,
 	)
 	return i, err
 }
@@ -1360,6 +1499,153 @@ func (q *Queries) ListDrivers(ctx context.Context) ([]Driver, error) {
 	return items, nil
 }
 
+const listMaintenanceExpenses = `-- name: ListMaintenanceExpenses :many
+SELECT id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at, maintenance_id FROM transactions
+WHERE maintenance_id = ANY($1::int[])
+ORDER BY id
+`
+
+func (q *Queries) ListMaintenanceExpenses(ctx context.Context, jobIds []int32) ([]Transaction, error) {
+	rows, err := q.db.Query(ctx, listMaintenanceExpenses, jobIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Transaction
+	for rows.Next() {
+		var i Transaction
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.Amount,
+			&i.Category,
+			&i.PaymentMethod,
+			&i.HandledBy,
+			&i.HandlerName,
+			&i.Notes,
+			&i.TransactionDate,
+			&i.CreatedAt,
+			&i.MaintenanceID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMaintenanceJobs = `-- name: ListMaintenanceJobs :many
+SELECT m.id, m.car_id, m.maintenance_type, m.maintenance_name, m.cost, m.description, m.service_provider, m.service_date, m.created_at, m.status, m.completed_at, (m.cost + COALESCE(SUM(t.amount), 0))::float8 AS total_cost
+FROM maintenance_logs m
+LEFT JOIN transactions t ON t.maintenance_id = m.id
+WHERE $1::int IS NULL OR m.car_id = $1::int
+GROUP BY m.id
+ORDER BY m.id DESC
+`
+
+type ListMaintenanceJobsRow struct {
+	ID              int32            `json:"id"`
+	CarID           int32            `json:"car_id"`
+	MaintenanceType MaintenanceType  `json:"maintenance_type"`
+	MaintenanceName string           `json:"maintenance_name"`
+	Cost            float64          `json:"cost"`
+	Description     string           `json:"description"`
+	ServiceProvider *string          `json:"service_provider"`
+	ServiceDate     pgtype.Date      `json:"service_date"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	Status          string           `json:"status"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	TotalCost       float64          `json:"total_cost"`
+}
+
+func (q *Queries) ListMaintenanceJobs(ctx context.Context, carID *int32) ([]ListMaintenanceJobsRow, error) {
+	rows, err := q.db.Query(ctx, listMaintenanceJobs, carID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMaintenanceJobsRow
+	for rows.Next() {
+		var i ListMaintenanceJobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CarID,
+			&i.MaintenanceType,
+			&i.MaintenanceName,
+			&i.Cost,
+			&i.Description,
+			&i.ServiceProvider,
+			&i.ServiceDate,
+			&i.CreatedAt,
+			&i.Status,
+			&i.CompletedAt,
+			&i.TotalCost,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCar = `-- name: LockCar :one
+SELECT status FROM cars
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) LockCar(ctx context.Context, id int32) (*string, error) {
+	row := q.db.QueryRow(ctx, lockCar, id)
+	var status *string
+	err := row.Scan(&status)
+	return status, err
+}
+
+const lockDriver = `-- name: LockDriver :one
+SELECT status FROM driver
+WHERE id = $1
+FOR UPDATE
+`
+
+// Locking the driver stops new trips and ledger entries from being added
+// until the transaction ends.
+func (q *Queries) LockDriver(ctx context.Context, id int32) (string, error) {
+	row := q.db.QueryRow(ctx, lockDriver, id)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
+const permanentlyDeleteCar = `-- name: PermanentlyDeleteCar :exec
+DELETE FROM cars
+WHERE id = $1
+`
+
+// maintenance_logs.car_id has no foreign key, so always check CarHasMaintenance
+// first, in the same transaction as LockCar.
+func (q *Queries) PermanentlyDeleteCar(ctx context.Context, id int32) error {
+	_, err := q.db.Exec(ctx, permanentlyDeleteCar, id)
+	return err
+}
+
+const permanentlyDeleteDriver = `-- name: PermanentlyDeleteDriver :exec
+DELETE FROM driver
+WHERE id = $1
+`
+
+// Also deletes the driver's trips, ledger and GPS data (ON DELETE CASCADE).
+// Always check DriverHasHistory first, in the same transaction as LockDriver.
+func (q *Queries) PermanentlyDeleteDriver(ctx context.Context, id int32) error {
+	_, err := q.db.Exec(ctx, permanentlyDeleteDriver, id)
+	return err
+}
+
 const registerReturnPayment = `-- name: RegisterReturnPayment :one
 UPDATE trip
 SET
@@ -1403,6 +1689,17 @@ func (q *Queries) RegisterReturnPayment(ctx context.Context, arg RegisterReturnP
 		&i.SettlementDueDate,
 	)
 	return i, err
+}
+
+const releaseCarFromMaintenance = `-- name: ReleaseCarFromMaintenance :exec
+UPDATE cars
+SET status = 'available'
+WHERE id = $1 AND status = 'maintenance'
+`
+
+func (q *Queries) ReleaseCarFromMaintenance(ctx context.Context, id int32) error {
+	_, err := q.db.Exec(ctx, releaseCarFromMaintenance, id)
+	return err
 }
 
 const updateCar = `-- name: UpdateCar :one
@@ -1630,6 +1927,38 @@ func (q *Queries) UpdateExpenseType(ctx context.Context, arg UpdateExpenseTypePa
 	return i, err
 }
 
+const updateMaintenanceExpense = `-- name: UpdateMaintenanceExpense :execrows
+UPDATE transactions
+SET
+    amount = COALESCE($1::numeric, amount),
+    payment_method = COALESCE($2, payment_method),
+    notes = COALESCE($3, notes)
+WHERE id = $4 AND maintenance_id = $5::int
+`
+
+type UpdateMaintenanceExpenseParams struct {
+	Amount        decimal.NullDecimal `json:"amount"`
+	PaymentMethod *string             `json:"payment_method"`
+	Notes         *string             `json:"notes"`
+	ID            int32               `json:"id"`
+	MaintenanceID int32               `json:"maintenance_id"`
+}
+
+// The expense must belong to the job, so no other transaction can be changed.
+func (q *Queries) UpdateMaintenanceExpense(ctx context.Context, arg UpdateMaintenanceExpenseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateMaintenanceExpense,
+		arg.Amount,
+		arg.PaymentMethod,
+		arg.Notes,
+		arg.ID,
+		arg.MaintenanceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateOTPStatus = `-- name: UpdateOTPStatus :exec
 UPDATE otps
 SET status = $1
@@ -1673,7 +2002,7 @@ SET
     notes = COALESCE($4, notes),
     transaction_date = COALESCE($5, transaction_date)
 WHERE id = $1
-RETURNING id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at
+RETURNING id, trip_id, amount, category, payment_method, handled_by, handler_name, notes, transaction_date, created_at, maintenance_id
 `
 
 type UpdateTransactionParams struct {
@@ -1704,6 +2033,7 @@ func (q *Queries) UpdateTransaction(ctx context.Context, arg UpdateTransactionPa
 		&i.Notes,
 		&i.TransactionDate,
 		&i.CreatedAt,
+		&i.MaintenanceID,
 	)
 	return i, err
 }

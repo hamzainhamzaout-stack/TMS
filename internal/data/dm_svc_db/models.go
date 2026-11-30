@@ -479,6 +479,8 @@ type MaintenanceLog struct {
 	ServiceProvider *string          `json:"service_provider"`
 	ServiceDate     pgtype.Date      `json:"service_date"`
 	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	Status          string           `json:"status"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
 }
 
 type Otp struct {
@@ -527,6 +529,7 @@ type Transaction struct {
 	Notes           *string             `json:"notes"`
 	TransactionDate pgtype.Timestamp    `json:"transaction_date"`
 	CreatedAt       pgtype.Timestamp    `json:"created_at"`
+	MaintenanceID   *int32              `json:"maintenance_id"`
 }
 
 type Trip struct {

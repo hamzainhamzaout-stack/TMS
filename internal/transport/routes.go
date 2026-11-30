@@ -184,7 +184,11 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Patch("/advance/{id}", di.DriverHandler.UpdateAdvancePayment)
 			r.Post("/settlement", di.DriverHandler.RegisterFinalPayment)
 			r.Patch("/settlement/{id}", di.DriverHandler.UpdateSettlementPayment)
+			r.Get("/maintenance", di.DriverHandler.ListMaintenance)
 			r.Post("/maintenance", di.DriverHandler.RegisterMaintenance)
+			r.Patch("/maintenance/{id}", di.DriverHandler.UpdateMaintenance)
+			r.Patch("/maintenance/{id}/expenses/{expenseId}", di.DriverHandler.UpdateMaintenanceExpense)
+			r.Delete("/maintenance/{id}/expenses/{expenseId}", di.DriverHandler.DeleteMaintenanceExpense)
 			// Income/profit totals are hidden from managers.
 			r.Group(func(r chi.Router) {
 				r.Use(auth.RequireRole(auth.RoleAdmin))
