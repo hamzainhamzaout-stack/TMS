@@ -426,7 +426,7 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 			Valid: true,
 		},
 		Status: dm_svc_db.NullTripStatus{
-			TripStatus: dm_svc_db.TripStatusCONFIRMED,
+			TripStatus: dm_svc_db.TripStatusPLANNED,
 			Valid:      true,
 		},
 	}
@@ -517,6 +517,27 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	responses.SuccessJSONResponse("updated successfully", trip, http.StatusOK, w)
+}
+
+func (h *DriverHandler) ChangeTripStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid trip id"), http.StatusBadRequest, w, nil)
+		return
+	}
+	var req struct {
+		Status dm_svc_db.TripStatus `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	trip, err := h.service.ChangeTripStatus(r.Context(), id, req.Status)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("trip status updated successfully", trip, http.StatusOK, w)
 }
 
 func (h *DriverHandler) DeleteTrip(w http.ResponseWriter, r *http.Request) {
@@ -1036,10 +1057,12 @@ func isPermanentDelete(r *http.Request) (bool, error) {
 
 func errorStatus(err error) int {
 	switch {
-	case errors.Is(err, ErrInvalidMaintenance):
+	case errors.Is(err, ErrInvalidMaintenance),
+		errors.Is(err, ErrInvalidTripStatus):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDriverNotFound),
 		errors.Is(err, ErrCarNotFound),
+		errors.Is(err, ErrTripNotFound),
 		errors.Is(err, ErrMaintenanceNotFound),
 		errors.Is(err, ErrMaintenanceExpenseNotFound):
 		return http.StatusNotFound

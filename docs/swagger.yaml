@@ -34,7 +34,7 @@ info:
     - **Money/decimal fields marked `format: decimal` are JSON strings** (e.g. `"1200.5"`), or `null`. Parse them; do not do arithmetic on the raw value.
     - **Timestamps without timezone** look like `2026-11-25T10:30:00` (no `Z`). Fields marked `format: date-time` include a timezone (`2026-11-25T10:30:00Z`).
     - **Request datetimes** (trip times, `settlement_due_date`, `transaction_date`) must be `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, **without timezone**. Sending `...Z` or a plain date returns 400.
-    - Trip `status` and `payment_status` are returned as objects: `{"trip_status": "CONFIRMED", "valid": true}`.
+    - Trip `status` and `payment_status` are returned as objects: `{"trip_status": "IN_TRANSIT", "valid": true}`.
   version: "1.0.0"
 basePath: "/"
 securityDefinitions:
@@ -1492,7 +1492,7 @@ paths:
             $ref: "#/definitions/TripInput"
       responses:
         "201":
-          description: "Trip created (status `CONFIRMED`). Returns the new trip id."
+          description: "Trip created (status `PLANNED`). Returns the new trip id."
           schema:
             allOf:
               - $ref: "#/definitions/SuccessResponse"
@@ -1603,6 +1603,51 @@ paths:
         "500":
           $ref: "#/responses/InternalError"
 
+  /admin/trip/{id}/status:
+    patch:
+      tags: ["Admin - Trips"]
+      summary: "Change a trip's status"
+      description: "Any status can change to any other. New GPS points are only linked to `IN_TRANSIT` trips. Payments do not change the status."
+      security:
+        - CookieAuth: []
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          type: "integer"
+          format: "int32"
+        - in: "body"
+          name: "body"
+          required: true
+          schema:
+            type: "object"
+            required: ["status"]
+            properties:
+              status:
+                type: "string"
+                enum: ["PLANNED", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"]
+      responses:
+        "200":
+          description: "Status changed. Returns the updated trip."
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/TripRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          $ref: "#/responses/NotFound"
+        "500":
+          $ref: "#/responses/InternalError"
   /admin/trip/{id}/locations:
     get:
       tags: ["Tracking"]
@@ -3541,7 +3586,7 @@ definitions:
     properties:
       trip_status:
         type: "string"
-        enum: ["PLANNED", "CONFIRMED", "COMPLETED", "CANCELLED", ""]
+        enum: ["PLANNED", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED", ""]
       valid:
         type: "boolean"
   NullPaymentStatus:

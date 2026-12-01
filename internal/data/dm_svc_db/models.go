@@ -287,7 +287,8 @@ type TripStatus string
 
 const (
 	TripStatusPLANNED   TripStatus = "PLANNED"
-	TripStatusCONFIRMED TripStatus = "CONFIRMED"
+	TripStatusINTRANSIT TripStatus = "IN_TRANSIT"
+	TripStatusDELIVERED TripStatus = "DELIVERED"
 	TripStatusCOMPLETED TripStatus = "COMPLETED"
 	TripStatusCANCELLED TripStatus = "CANCELLED"
 )
@@ -330,7 +331,8 @@ func (ns NullTripStatus) Value() (driver.Value, error) {
 func (e TripStatus) Valid() bool {
 	switch e {
 	case TripStatusPLANNED,
-		TripStatusCONFIRMED,
+		TripStatusINTRANSIT,
+		TripStatusDELIVERED,
 		TripStatusCOMPLETED,
 		TripStatusCANCELLED:
 		return true

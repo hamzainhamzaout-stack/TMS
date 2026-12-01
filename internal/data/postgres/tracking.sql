@@ -28,7 +28,7 @@ SELECT id
 FROM trip
 WHERE driver_id = $1
   AND isactive = TRUE
-  AND status IN ('PLANNED', 'CONFIRMED')
+  AND status = 'IN_TRANSIT'
 ORDER BY created_at DESC
 LIMIT 1;
 

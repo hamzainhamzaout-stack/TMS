@@ -28,6 +28,8 @@ var (
 	ErrCarInactive                = errors.New("this car is inactive")
 	ErrCarNotInactive             = errors.New("only inactive cars can be permanently deleted")
 	ErrCarHasHistory              = errors.New("this car has maintenance jobs and cannot be permanently deleted")
+	ErrTripNotFound               = errors.New("trip not found")
+	ErrInvalidTripStatus          = errors.New("status must be PLANNED, IN_TRANSIT, DELIVERED, COMPLETED or CANCELLED")
 	ErrInvalidMaintenance         = errors.New("invalid maintenance")
 	ErrMaintenanceNotFound        = errors.New("maintenance job not found")
 	ErrMaintenanceOpen            = errors.New("this car already has an open maintenance job")
@@ -431,6 +433,24 @@ func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTr
 	return s.queries.UpdateTrip(ctx, *trip)
 }
 
+// ChangeTripStatus sets the trip's status. Any status can change to any other.
+func (s *DriverService) ChangeTripStatus(ctx context.Context, tripID int32, status dm_svc_db.TripStatus) (dm_svc_db.Trip, error) {
+	if !status.Valid() {
+		return dm_svc_db.Trip{}, ErrInvalidTripStatus
+	}
+	trip, err := s.queries.UpdateTripState(ctx, dm_svc_db.UpdateTripStateParams{
+		ID:     tripID,
+		Status: dm_svc_db.NullTripStatus{TripStatus: status, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.Trip{}, ErrTripNotFound
+	}
+	if err != nil {
+		return dm_svc_db.Trip{}, fmt.Errorf("failed to update trip status: %w", err)
+	}
+	return trip, nil
+}
+
 func (s *DriverService) DeleteTrip(ctx context.Context, tripID int32) error {
 	s.logger.Info("Deleting trip", "tripID", tripID)
 	return s.queries.DeleteTrip(ctx, tripID)
@@ -594,26 +614,6 @@ func (s *DriverService) RegisterFinalPaymentService(ctx context.Context, transac
 	})
 	if err != nil {
 		return dm_svc_db.Transaction{}, fmt.Errorf("failed to update trip payment status: %v", err)
-	}
-
-	// _, err = qtx.UpdateTrip(ctx, dm_svc_db.UpdateTripParams{
-	// 	ID:       tripID,
-	// 	DriverID: tripData.DriverID,
-	// 	Status: dm_svc_db.NullTripStatus{
-	// 		TripStatus: dm_svc_db.TripStatusCOMPLETED,
-	// 		Valid:      true,
-	// 	},
-	// 	ApprovedBy: userUUID,
-	// })
-
-	if err = qtx.UpdateTripState(ctx, dm_svc_db.UpdateTripStateParams{
-		ID: tripID,
-		Status: dm_svc_db.NullTripStatus{
-			TripStatus: dm_svc_db.TripStatusCOMPLETED,
-			Valid:      true,
-		},
-	}); err != nil {
-		return dm_svc_db.Transaction{}, fmt.Errorf("failed to update trip : %v", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

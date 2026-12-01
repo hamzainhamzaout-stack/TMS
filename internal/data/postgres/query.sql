@@ -406,10 +406,6 @@ SET
         WHEN (paid_amount + $2) >= total_quote THEN 'PAID'::payment_status
         ELSE 'PARTIAL'::payment_status
     END,
-    status = CASE
-        WHEN status = 'PLANNED'::trip_status THEN 'CONFIRMED'::trip_status
-        ELSE status
-    END,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = $1;
 -- name: CreateMaintenance :one
@@ -598,10 +594,11 @@ SET
 WHERE id = $1
 RETURNING *;
 
--- name: UpdateTripState :exec
+-- name: UpdateTripState :one
 UPDATE trip
-SET status = $2
-WHERE id = $1;
+SET status = $2, updated_at = NOW()
+WHERE id = $1 AND isactive = TRUE
+RETURNING *;
 
 
 -- name: UpdateTripExpense :one

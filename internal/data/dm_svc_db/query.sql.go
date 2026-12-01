@@ -2249,10 +2249,6 @@ SET
         WHEN (paid_amount + $2) >= total_quote THEN 'PAID'::payment_status
         ELSE 'PARTIAL'::payment_status
     END,
-    status = CASE
-        WHEN status = 'PLANNED'::trip_status THEN 'CONFIRMED'::trip_status
-        ELSE status
-    END,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = $1
 `
@@ -2283,10 +2279,11 @@ func (q *Queries) UpdateTripReceiptURL(ctx context.Context, arg UpdateTripReceip
 	return err
 }
 
-const updateTripState = `-- name: UpdateTripState :exec
+const updateTripState = `-- name: UpdateTripState :one
 UPDATE trip
-SET status = $2
-WHERE id = $1
+SET status = $2, updated_at = NOW()
+WHERE id = $1 AND isactive = TRUE
+RETURNING id, driver_id, total_cost, receipt_url, approved_by, isactive, created_at, updated_at, client_name, total_quote, paid_amount, payment_status, status, origin, destination, departure_time, arrival_time, items, returned_amount, item_weight, co_driver_name, client_phone_number, settlement_due_date
 `
 
 type UpdateTripStateParams struct {
@@ -2294,9 +2291,35 @@ type UpdateTripStateParams struct {
 	Status NullTripStatus `json:"status"`
 }
 
-func (q *Queries) UpdateTripState(ctx context.Context, arg UpdateTripStateParams) error {
-	_, err := q.db.Exec(ctx, updateTripState, arg.ID, arg.Status)
-	return err
+func (q *Queries) UpdateTripState(ctx context.Context, arg UpdateTripStateParams) (Trip, error) {
+	row := q.db.QueryRow(ctx, updateTripState, arg.ID, arg.Status)
+	var i Trip
+	err := row.Scan(
+		&i.ID,
+		&i.DriverID,
+		&i.TotalCost,
+		&i.ReceiptUrl,
+		&i.ApprovedBy,
+		&i.Isactive,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClientName,
+		&i.TotalQuote,
+		&i.PaidAmount,
+		&i.PaymentStatus,
+		&i.Status,
+		&i.Origin,
+		&i.Destination,
+		&i.DepartureTime,
+		&i.ArrivalTime,
+		&i.Items,
+		&i.ReturnedAmount,
+		&i.ItemWeight,
+		&i.CoDriverName,
+		&i.ClientPhoneNumber,
+		&i.SettlementDueDate,
+	)
+	return i, err
 }
 
 const updateUser = `-- name: UpdateUser :one

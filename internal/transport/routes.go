@@ -166,6 +166,7 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Post("/", di.DriverHandler.CreateTrip)
 			r.Get("/{id}", di.DriverHandler.TripDetail)
 			r.Patch("/{id}", di.DriverHandler.UpdateTrip)
+			r.Patch("/{id}/status", di.DriverHandler.ChangeTripStatus)
 			r.Delete("/{id}", di.DriverHandler.DeleteTrip)
 			r.With(auth.RequireRole(auth.RoleAdmin, auth.RoleManager)).Get("/{id}/locations", di.TrackingHandler.TripLocations)
 		})
