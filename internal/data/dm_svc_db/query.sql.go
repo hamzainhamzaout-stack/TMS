@@ -2046,23 +2046,22 @@ SET
     total_cost          = COALESCE($3, total_cost),
     receipt_url         = COALESCE($4, receipt_url),
     approved_by         = COALESCE($5, approved_by),
-    isactive            = COALESCE($6, isactive),
-    client_name         = COALESCE($7, client_name),
-    total_quote         = COALESCE($8, total_quote),
-    paid_amount         = COALESCE($9, paid_amount),
-    payment_status      = COALESCE($10, payment_status),
-    status              = COALESCE($11, status),
-    origin              = COALESCE($12, origin),
-    destination         = COALESCE($13, destination),
-    departure_time      = COALESCE($14, departure_time),
-    arrival_time        = COALESCE($15, arrival_time),
-    items               = COALESCE($16, items),
-    returned_amount     = COALESCE($17, returned_amount),
-    client_phone_number = COALESCE($18, client_phone_number),
+    client_name         = COALESCE($6, client_name),
+    total_quote         = COALESCE($7, total_quote),
+    paid_amount         = COALESCE($8, paid_amount),
+    payment_status      = COALESCE($9, payment_status),
+    status              = COALESCE($10, status),
+    origin              = COALESCE($11, origin),
+    destination         = COALESCE($12, destination),
+    departure_time      = COALESCE($13, departure_time),
+    arrival_time        = COALESCE($14, arrival_time),
+    items               = COALESCE($15, items),
+    returned_amount     = COALESCE($16, returned_amount),
+    client_phone_number = COALESCE($17, client_phone_number),
     updated_at          = NOW(),
-    item_weight         = COALESCE($19, item_weight),
-    co_driver_name      = COALESCE($20, co_driver_name),
-    settlement_due_date = COALESCE($21, settlement_due_date)
+    item_weight         = COALESCE($18, item_weight),
+    co_driver_name      = COALESCE($19, co_driver_name),
+    settlement_due_date = COALESCE($20, settlement_due_date)
 WHERE id = $1
 RETURNING id, driver_id, total_cost, receipt_url, approved_by, isactive, created_at, updated_at, client_name, total_quote, paid_amount, payment_status, status, origin, destination, departure_time, arrival_time, items, returned_amount, item_weight, co_driver_name, client_phone_number, settlement_due_date
 `
@@ -2073,7 +2072,6 @@ type UpdateTripParams struct {
 	TotalCost         float64             `json:"total_cost"`
 	ReceiptUrl        *string             `json:"receipt_url"`
 	ApprovedBy        uuid.UUID           `json:"approved_by"`
-	Isactive          bool                `json:"isactive"`
 	ClientName        *string             `json:"client_name"`
 	TotalQuote        decimal.NullDecimal `json:"total_quote"`
 	PaidAmount        decimal.NullDecimal `json:"paid_amount"`
@@ -2109,7 +2107,6 @@ func (q *Queries) UpdateTrip(ctx context.Context, arg UpdateTripParams) (Trip, e
 		arg.TotalCost,
 		arg.ReceiptUrl,
 		arg.ApprovedBy,
-		arg.Isactive,
 		arg.ClientName,
 		arg.TotalQuote,
 		arg.PaidAmount,

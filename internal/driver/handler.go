@@ -457,21 +457,21 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// var req dm_svc_db.UpdateTripParams
+	// Pointers, so a field missing from the JSON stays nil and the saved value is kept.
 	var req struct {
-		DriverID          int32         `json:"driver_id"`
-		TotalCost         float64       `json:"total_cost"`
-		Origin            string        `json:"origin"`
-		Destination       string        `json:"destination"`
-		DepartureTime     domain.MyTime `json:"departure_time"`
-		ArrivalTime       domain.MyTime `json:"arrival_time"`
-		Items             string        `json:"items"`
-		TotalQuote        float64       `json:"total_quote"`
-		ItemWeight        float64       `json:"item_weight"`
-		CoDriverName      string        `json:"co_driver_name"`
-		ClientName        string        `json:"client_name"`
-		ClientPhoneNumber string        `json:"client_phone_number"`
-		SettlementDueDate domain.MyTime `json:"settlement_due_date"`
+		DriverID          *int32         `json:"driver_id"`
+		TotalCost         *float64       `json:"total_cost"`
+		Origin            *string        `json:"origin"`
+		Destination       *string        `json:"destination"`
+		DepartureTime     *domain.MyTime `json:"departure_time"`
+		ArrivalTime       *domain.MyTime `json:"arrival_time"`
+		Items             *string        `json:"items"`
+		TotalQuote        *float64       `json:"total_quote"`
+		ItemWeight        *float64       `json:"item_weight"`
+		CoDriverName      *string        `json:"co_driver_name"`
+		ClientName        *string        `json:"client_name"`
+		ClientPhoneNumber *string        `json:"client_phone_number"`
+		SettlementDueDate *domain.MyTime `json:"settlement_due_date"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
@@ -485,30 +485,47 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tripData := dm_svc_db.UpdateTripParams{
-		ID:          int32(tripIDInt),
-		DriverID:    req.DriverID,
-		ApprovedBy:  approvedBy,
-		TotalCost:   req.TotalCost,
-		Origin:      &req.Origin,
-		Destination: &req.Destination,
-		DepartureTime: pgtype.Timestamp{
-			Time:  time.Time(req.DepartureTime),
-			Valid: true,
-		},
-		ArrivalTime: pgtype.Timestamp{
-			Time:  time.Time(req.ArrivalTime),
-			Valid: true,
-		},
-		Items:             &req.Items,
-		TotalQuote:        NewNullDecimalFromFloat(req.TotalQuote),
-		ItemWeight:        NewNullDecimalFromFloat(req.ItemWeight),
-		CoDriverName:      &req.CoDriverName,
-		ClientName:        &req.ClientName,
-		ClientPhoneNumber: &req.ClientPhoneNumber,
-		SettlementDueDate: pgtype.Date{
-			Time:  time.Time(req.SettlementDueDate),
-			Valid: true,
-		},
+		ID:                int32(tripIDInt),
+		ApprovedBy:        approvedBy,
+		Origin:            req.Origin,
+		Destination:       req.Destination,
+		Items:             req.Items,
+		CoDriverName:      req.CoDriverName,
+		ClientName:        req.ClientName,
+		ClientPhoneNumber: req.ClientPhoneNumber,
+	}
+
+	// driver_id and total_cost are NOT NULL, so sqlc made them plain values that
+	// can't be nil. If one is missing, keep the trip's current value.
+	if req.DriverID == nil || req.TotalCost == nil {
+		current, err := h.service.GetTripDetailService(r.Context(), int32(tripIDInt))
+		if err != nil {
+			responses.ErrorJSONResponse(errors.New("trip not found"), http.StatusNotFound, w, nil)
+			return
+		}
+		tripData.DriverID = current.DriverID
+		tripData.TotalCost = current.TotalCost
+	}
+	if req.DriverID != nil {
+		tripData.DriverID = *req.DriverID
+	}
+	if req.TotalCost != nil {
+		tripData.TotalCost = *req.TotalCost
+	}
+	if req.DepartureTime != nil {
+		tripData.DepartureTime = pgtype.Timestamp{Time: time.Time(*req.DepartureTime), Valid: true}
+	}
+	if req.ArrivalTime != nil {
+		tripData.ArrivalTime = pgtype.Timestamp{Time: time.Time(*req.ArrivalTime), Valid: true}
+	}
+	if req.SettlementDueDate != nil {
+		tripData.SettlementDueDate = pgtype.Date{Time: time.Time(*req.SettlementDueDate), Valid: true}
+	}
+	if req.TotalQuote != nil {
+		tripData.TotalQuote = NewNullDecimalFromFloat(*req.TotalQuote)
+	}
+	if req.ItemWeight != nil {
+		tripData.ItemWeight = NewNullDecimalFromFloat(*req.ItemWeight)
 	}
 	trip, err := h.service.UpdateTrip(r.Context(), &tripData)
 	if err != nil {
