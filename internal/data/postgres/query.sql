@@ -233,6 +233,16 @@ SELECT EXISTS (SELECT 1 FROM maintenance_logs WHERE car_id = $1);
 DELETE FROM cars
 WHERE id = $1;
 
+-- ReleaseDriverFromOtherCars: a driver has one car, so before giving them car_id,
+-- take them off any other car. A car left without a driver goes back to available.
+-- name: ReleaseDriverFromOtherCars :exec
+UPDATE cars
+SET current_driver_id = NULL,
+    status = CASE WHEN status = 'in_use' THEN 'available' ELSE status END,
+    updated_at = NOW()
+WHERE current_driver_id = sqlc.arg('driver_id')
+  AND id <> sqlc.arg('car_id');
+
 -- name: ChangeCarDriver :exec
 UPDATE cars
 SET current_driver_id = $1
@@ -592,6 +602,17 @@ SET
     settlement_due_date = COALESCE($20, settlement_due_date)
 WHERE id = $1
 RETURNING *;
+
+-- DriverHasOpenTrip: a driver (and their car) is busy while they have an active
+-- PLANNED or IN_TRANSIT trip. except_trip_id skips the trip being edited; pass 0 for none.
+-- name: DriverHasOpenTrip :one
+SELECT EXISTS (
+    SELECT 1 FROM trip
+    WHERE driver_id = sqlc.arg('driver_id')
+      AND id <> sqlc.arg('except_trip_id')
+      AND isactive = TRUE
+      AND status IN ('PLANNED', 'IN_TRANSIT')
+) AS busy;
 
 -- name: UpdateTripState :one
 UPDATE trip

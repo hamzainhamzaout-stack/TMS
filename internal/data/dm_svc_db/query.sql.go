@@ -619,6 +619,30 @@ func (q *Queries) DriverHasHistory(ctx context.Context, driverID int32) (bool, e
 	return has_history, err
 }
 
+const driverHasOpenTrip = `-- name: DriverHasOpenTrip :one
+SELECT EXISTS (
+    SELECT 1 FROM trip
+    WHERE driver_id = $1
+      AND id <> $2
+      AND isactive = TRUE
+      AND status IN ('PLANNED', 'IN_TRANSIT')
+) AS busy
+`
+
+type DriverHasOpenTripParams struct {
+	DriverID     int32 `json:"driver_id"`
+	ExceptTripID int32 `json:"except_trip_id"`
+}
+
+// DriverHasOpenTrip: a driver (and their car) is busy while they have an active
+// PLANNED or IN_TRANSIT trip. except_trip_id skips the trip being edited; pass 0 for none.
+func (q *Queries) DriverHasOpenTrip(ctx context.Context, arg DriverHasOpenTripParams) (bool, error) {
+	row := q.db.QueryRow(ctx, driverHasOpenTrip, arg.DriverID, arg.ExceptTripID)
+	var busy bool
+	err := row.Scan(&busy)
+	return busy, err
+}
+
 const driverLedger = `-- name: DriverLedger :one
 INSERT INTO driver_ledger (driver_id, entry_type, amount, related_trip_id, notes)
 VALUES ($1, $2, $3, $4, $5)
@@ -1699,6 +1723,27 @@ WHERE id = $1 AND status = 'maintenance'
 
 func (q *Queries) ReleaseCarFromMaintenance(ctx context.Context, id int32) error {
 	_, err := q.db.Exec(ctx, releaseCarFromMaintenance, id)
+	return err
+}
+
+const releaseDriverFromOtherCars = `-- name: ReleaseDriverFromOtherCars :exec
+UPDATE cars
+SET current_driver_id = NULL,
+    status = CASE WHEN status = 'in_use' THEN 'available' ELSE status END,
+    updated_at = NOW()
+WHERE current_driver_id = $1
+  AND id <> $2
+`
+
+type ReleaseDriverFromOtherCarsParams struct {
+	DriverID *int32 `json:"driver_id"`
+	CarID    int32  `json:"car_id"`
+}
+
+// ReleaseDriverFromOtherCars: a driver has one car, so before giving them car_id,
+// take them off any other car. A car left without a driver goes back to available.
+func (q *Queries) ReleaseDriverFromOtherCars(ctx context.Context, arg ReleaseDriverFromOtherCarsParams) error {
+	_, err := q.db.Exec(ctx, releaseDriverFromOtherCars, arg.DriverID, arg.CarID)
 	return err
 }
 

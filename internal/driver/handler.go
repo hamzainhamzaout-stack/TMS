@@ -248,7 +248,7 @@ func (h *DriverHandler) CreateCar(w http.ResponseWriter, r *http.Request) {
 	}
 	car, err := h.service.CreateCar(r.Context(), &carDetail)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 	data := map[string]interface{}{
@@ -272,7 +272,7 @@ func (h *DriverHandler) UpdateCar(w http.ResponseWriter, r *http.Request) {
 	carDetail.ID = int32(carID)
 	car, err := h.service.UpdateCar(r.Context(), &carDetail)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 	data := map[string]interface{}{
@@ -348,7 +348,7 @@ func (h *DriverHandler) ChangeCarDriver(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := h.service.ChangeCarDriver(r.Context(), *changeDriver.CurrentDriverID, int32(carID)); err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 	responses.SuccessJSONResponse("updated successfully", nil, http.StatusOK, w)
@@ -432,7 +432,7 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 	tripID, err := h.service.CreateTrip(r.Context(), tripData)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 	responses.SuccessJSONResponse("created successfully", map[string]interface{}{"id": tripID}, http.StatusCreated, w)
@@ -529,7 +529,7 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 	trip, err := h.service.UpdateTrip(r.Context(), &tripData)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 
@@ -1089,7 +1089,10 @@ func errorStatus(err error) int {
 		errors.Is(err, ErrCarNotInactive),
 		errors.Is(err, ErrCarHasHistory),
 		errors.Is(err, ErrMaintenanceOpen),
-		errors.Is(err, ErrMaintenanceCompleted):
+		errors.Is(err, ErrMaintenanceCompleted),
+		errors.Is(err, ErrDriverBusy),
+		errors.Is(err, ErrCarBusy),
+		errors.Is(err, ErrDriverHasCar):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

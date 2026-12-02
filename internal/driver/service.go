@@ -30,6 +30,9 @@ var (
 	ErrCarHasHistory              = errors.New("this car has maintenance jobs and cannot be permanently deleted")
 	ErrTripNotFound               = errors.New("trip not found")
 	ErrInvalidTripStatus          = errors.New("status must be PLANNED, IN_TRANSIT, DELIVERED, COMPLETED or CANCELLED")
+	ErrDriverBusy                 = errors.New("this driver already has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
+	ErrCarBusy                    = errors.New("this car's driver has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
+	ErrDriverHasCar               = errors.New("this driver already has a car; use the change-driver endpoint to move them")
 	ErrInvalidMaintenance         = errors.New("invalid maintenance")
 	ErrMaintenanceNotFound        = errors.New("maintenance job not found")
 	ErrMaintenanceOpen            = errors.New("this car already has an open maintenance job")
@@ -202,6 +205,14 @@ func (s *DriverService) ListCars(ctx context.Context) ([]dm_svc_db.Car, error) {
 
 func (s *DriverService) CreateCar(ctx context.Context, car *dm_svc_db.Car) (dm_svc_db.Car, error) {
 	s.logger.Info("Creating car", "car", car)
+	created, err := s.createCar(ctx, car)
+	if isOneCarPerDriverViolation(err) {
+		return dm_svc_db.Car{}, ErrDriverHasCar
+	}
+	return created, err
+}
+
+func (s *DriverService) createCar(ctx context.Context, car *dm_svc_db.Car) (dm_svc_db.Car, error) {
 	available := "available"
 	inUse := "in_use"
 	switch car.CurrentDriverID {
@@ -272,8 +283,11 @@ func (s *DriverService) UpdateCar(ctx context.Context, car *dm_svc_db.Car) (dm_s
 
 	// Fetch current car for comparison (especially driver changes)
 	oldCar, err := s.queries.GetCarByID(ctx, car.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.Car{}, ErrCarNotFound
+	}
 	if err != nil {
-		return dm_svc_db.Car{}, fmt.Errorf("car not found: %w", err)
+		return dm_svc_db.Car{}, fmt.Errorf("failed to get car: %w", err)
 	}
 
 	// Detect driver change (oldCar.CurrentDriverID is sql.NullInt32)
@@ -291,13 +305,19 @@ func (s *DriverService) UpdateCar(ctx context.Context, car *dm_svc_db.Car) (dm_s
 		s.logger.Info("Car assigned to driver", "car_id", car.ID, "new_driver", *car.CurrentDriverID)
 	}
 
+	if car.CurrentDriverID != nil {
+		if err := s.checkCarReassign(ctx, oldCar, *car.CurrentDriverID); err != nil {
+			return dm_svc_db.Car{}, err
+		}
+	}
+
 	// Perform partial update — only non-nil fields from input will be updated
 	updatedCar, err := s.queries.UpdateCarPartial(ctx, dm_svc_db.UpdateCarPartialParams{
 		ID:              car.ID,
 		CurrentDriverID: car.CurrentDriverID, // *int32 → *int32
-		LicensePlate:    &car.LicensePlate,   // *string → *string
-		Make:            &car.Make,
-		Model:           &car.Model,
+		LicensePlate:    nilIfEmpty(car.LicensePlate),
+		Make:            nilIfEmpty(car.Make),
+		Model:           nilIfEmpty(car.Model),
 		Year:            car.Year,
 		Color:           car.Color,
 		Vin:             car.Vin,
@@ -306,11 +326,23 @@ func (s *DriverService) UpdateCar(ctx context.Context, car *dm_svc_db.Car) (dm_s
 		Mileage:         car.Mileage,
 		Status:          car.Status,
 	})
+	if isOneCarPerDriverViolation(err) {
+		return dm_svc_db.Car{}, ErrDriverHasCar
+	}
 	if err != nil {
 		return dm_svc_db.Car{}, fmt.Errorf("failed to update car: %w", err)
 	}
 
 	return updatedCar, nil
+}
+
+// nilIfEmpty turns a missing (empty) string into nil, so a partial update keeps
+// the saved value. Used for NOT NULL text columns where "" is never valid.
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func nullString(s string) sql.NullString {
@@ -368,16 +400,98 @@ func (s *DriverService) PermanentlyDeleteCar(ctx context.Context, carID int32) e
 	return nil
 }
 
+// isOpenTrip reports whether a trip with this status keeps its driver and car busy.
+func isOpenTrip(status dm_svc_db.NullTripStatus) bool {
+	return status.Valid && (status.TripStatus == dm_svc_db.TripStatusPLANNED ||
+		status.TripStatus == dm_svc_db.TripStatusINTRANSIT)
+}
+
+// checkDriverFree returns ErrDriverBusy if the driver has an open trip other than exceptTripID.
+func (s *DriverService) checkDriverFree(ctx context.Context, driverID, exceptTripID int32) error {
+	busy, err := s.queries.DriverHasOpenTrip(ctx, dm_svc_db.DriverHasOpenTripParams{
+		DriverID:     driverID,
+		ExceptTripID: exceptTripID,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to check driver trips: %w", err)
+	}
+	if busy {
+		return ErrDriverBusy
+	}
+	return nil
+}
+
+// checkCarReassign blocks moving a car between drivers while either driver has an open trip.
+func (s *DriverService) checkCarReassign(ctx context.Context, car dm_svc_db.Car, newDriverID int32) error {
+	if car.CurrentDriverID != nil && *car.CurrentDriverID == newDriverID {
+		return nil
+	}
+	// The car is on a trip while its current driver has an open trip.
+	if car.CurrentDriverID != nil {
+		if err := s.checkDriverFree(ctx, *car.CurrentDriverID, 0); err != nil {
+			if errors.Is(err, ErrDriverBusy) {
+				return ErrCarBusy
+			}
+			return err
+		}
+	}
+	// The new driver is on a trip with their current car.
+	return s.checkDriverFree(ctx, newDriverID, 0)
+}
+
+// isOneCarPerDriverViolation reports whether err comes from the cars_one_car_per_driver index.
+func isOneCarPerDriverViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "cars_one_car_per_driver"
+}
+
+// ChangeCarDriver gives the car to driverID. A driver has one car, so they are
+// taken off their previous car, which goes back to available.
 func (s *DriverService) ChangeCarDriver(ctx context.Context, driverID int32, carID int32) error {
 	s.logger.Info("Changing car driver", "driverID", driverID)
-	return s.queries.ChangeCarDriver(ctx, dm_svc_db.ChangeCarDriverParams{
+	tx, err := s.cfg.DB.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.queries.WithTx(tx)
+
+	car, err := qtx.GetCarByID(ctx, carID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCarNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("failed to get car: %w", err)
+	}
+	if err := s.checkCarReassign(ctx, car, driverID); err != nil {
+		return err
+	}
+	if err := qtx.ReleaseDriverFromOtherCars(ctx, dm_svc_db.ReleaseDriverFromOtherCarsParams{
+		DriverID: &driverID,
+		CarID:    carID,
+	}); err != nil {
+		return fmt.Errorf("failed to release driver's previous car: %w", err)
+	}
+	if err := qtx.ChangeCarDriver(ctx, dm_svc_db.ChangeCarDriverParams{
 		CurrentDriverID: &driverID,
 		ID:              carID,
-	})
+	}); err != nil {
+		if isOneCarPerDriverViolation(err) {
+			return ErrDriverHasCar
+		}
+		return fmt.Errorf("failed to change car driver: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return nil
 }
 
 func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTripParams) (int32, error) {
 	s.logger.Info("Creating trip", "trip", trip)
+	if err := s.checkDriverFree(ctx, trip.DriverID, 0); err != nil {
+		return 0, err
+	}
 	tripReturning, err := s.queries.CreateTrip(ctx, trip)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create trip: %w", err)
@@ -430,13 +544,39 @@ func (s *DriverService) ListTrips(ctx context.Context) ([]dm_svc_db.Trip, error)
 
 func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTripParams) (dm_svc_db.Trip, error) {
 	s.logger.Info("Updating trip", "trip", trip)
+	current, err := s.queries.GetTripDetail(ctx, trip.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.Trip{}, ErrTripNotFound
+	}
+	if err != nil {
+		return dm_svc_db.Trip{}, fmt.Errorf("failed to get trip: %w", err)
+	}
+	// Moving an open trip to another driver: that driver must be free.
+	if trip.DriverID != current.DriverID && isOpenTrip(current.Status) {
+		if err := s.checkDriverFree(ctx, trip.DriverID, trip.ID); err != nil {
+			return dm_svc_db.Trip{}, err
+		}
+	}
 	return s.queries.UpdateTrip(ctx, *trip)
 }
 
-// ChangeTripStatus sets the trip's status. Any status can change to any other.
+// ChangeTripStatus sets the trip's status. Any status can change to any other,
+// but reopening a trip (PLANNED or IN_TRANSIT) needs its driver to be free.
 func (s *DriverService) ChangeTripStatus(ctx context.Context, tripID int32, status dm_svc_db.TripStatus) (dm_svc_db.Trip, error) {
 	if !status.Valid() {
 		return dm_svc_db.Trip{}, ErrInvalidTripStatus
+	}
+	if isOpenTrip(dm_svc_db.NullTripStatus{TripStatus: status, Valid: true}) {
+		current, err := s.queries.GetTripDetail(ctx, tripID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dm_svc_db.Trip{}, ErrTripNotFound
+		}
+		if err != nil {
+			return dm_svc_db.Trip{}, fmt.Errorf("failed to get trip: %w", err)
+		}
+		if err := s.checkDriverFree(ctx, current.DriverID, tripID); err != nil {
+			return dm_svc_db.Trip{}, err
+		}
 	}
 	trip, err := s.queries.UpdateTripState(ctx, dm_svc_db.UpdateTripStateParams{
 		ID:     tripID,
