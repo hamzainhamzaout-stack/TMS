@@ -27,12 +27,18 @@ var (
 	ErrCarNotFound                = errors.New("car not found")
 	ErrCarInactive                = errors.New("this car is inactive")
 	ErrCarNotInactive             = errors.New("only inactive cars can be permanently deleted")
-	ErrCarHasHistory              = errors.New("this car has maintenance jobs and cannot be permanently deleted")
+	ErrCarHasHistory              = errors.New("this car has maintenance jobs or fuel logs and cannot be permanently deleted")
 	ErrTripNotFound               = errors.New("trip not found")
 	ErrInvalidTripStatus          = errors.New("status must be PLANNED, IN_TRANSIT, DELIVERED, COMPLETED or CANCELLED")
 	ErrDriverBusy                 = errors.New("this driver already has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
 	ErrCarBusy                    = errors.New("this car's driver has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
 	ErrDriverHasCar               = errors.New("this driver already has a car; use the change-driver endpoint to move them")
+	ErrTripReferenceTaken         = errors.New("another trip already uses this reference")
+	ErrInvalidTripReference       = errors.New("reference must be at most 100 characters")
+	ErrTripExpenseNotFound        = errors.New("trip expense not found")
+	ErrFuelLogNotFound            = errors.New("fuel log not found")
+	ErrInvalidFuelLog             = errors.New("invalid fuel log")
+	ErrInvalidCostFilter          = errors.New("type must be fuel, trip or driver")
 	ErrInvalidMaintenance         = errors.New("invalid maintenance")
 	ErrMaintenanceNotFound        = errors.New("maintenance job not found")
 	ErrMaintenanceOpen            = errors.New("this car already has an open maintenance job")
@@ -439,10 +445,30 @@ func (s *DriverService) checkCarReassign(ctx context.Context, car dm_svc_db.Car,
 	return s.checkDriverFree(ctx, newDriverID, 0)
 }
 
+// isUniqueViolation reports whether err comes from the named unique index or constraint.
+func isUniqueViolation(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == name
+}
+
 // isOneCarPerDriverViolation reports whether err comes from the cars_one_car_per_driver index.
 func isOneCarPerDriverViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "cars_one_car_per_driver"
+	return isUniqueViolation(err, "cars_one_car_per_driver")
+}
+
+// normalizeReference trims a trip reference; an empty one becomes nil (not set).
+func normalizeReference(ref *string) (*string, error) {
+	if ref == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*ref)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if utf8.RuneCountInString(trimmed) > 100 {
+		return nil, ErrInvalidTripReference
+	}
+	return &trimmed, nil
 }
 
 // ChangeCarDriver gives the car to driverID. A driver has one car, so they are
@@ -489,10 +515,18 @@ func (s *DriverService) ChangeCarDriver(ctx context.Context, driverID int32, car
 
 func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTripParams) (int32, error) {
 	s.logger.Info("Creating trip", "trip", trip)
+	ref, err := normalizeReference(trip.Reference)
+	if err != nil {
+		return 0, err
+	}
+	trip.Reference = ref
 	if err := s.checkDriverFree(ctx, trip.DriverID, 0); err != nil {
 		return 0, err
 	}
 	tripReturning, err := s.queries.CreateTrip(ctx, trip)
+	if isUniqueViolation(err, "trip_reference_unique") {
+		return 0, ErrTripReferenceTaken
+	}
 	if err != nil {
 		return 0, fmt.Errorf("failed to create trip: %w", err)
 	}
@@ -544,6 +578,11 @@ func (s *DriverService) ListTrips(ctx context.Context) ([]dm_svc_db.Trip, error)
 
 func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTripParams) (dm_svc_db.Trip, error) {
 	s.logger.Info("Updating trip", "trip", trip)
+	ref, err := normalizeReference(trip.Reference)
+	if err != nil {
+		return dm_svc_db.Trip{}, err
+	}
+	trip.Reference = ref
 	current, err := s.queries.GetTripDetail(ctx, trip.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dm_svc_db.Trip{}, ErrTripNotFound
@@ -557,7 +596,11 @@ func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTr
 			return dm_svc_db.Trip{}, err
 		}
 	}
-	return s.queries.UpdateTrip(ctx, *trip)
+	updated, err := s.queries.UpdateTrip(ctx, *trip)
+	if isUniqueViolation(err, "trip_reference_unique") {
+		return dm_svc_db.Trip{}, ErrTripReferenceTaken
+	}
+	return updated, err
 }
 
 // ChangeTripStatus sets the trip's status. Any status can change to any other,
@@ -661,13 +704,6 @@ func (s *DriverService) CreateTripExpenseService(
 		},
 	})
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			switch pgErr.SQLState() {
-			case "23505":
-				return dm_svc_db.TripExpense{}, errors.New("expense for this trip already exists")
-			}
-		}
 		return dm_svc_db.TripExpense{}, err
 	}
 
@@ -1255,22 +1291,116 @@ func (s *DriverService) RegisterReturnPaymentService(ctx context.Context, req do
 	return trip, nil
 }
 
-func (s *DriverService) UpdateTripExpense(ctx context.Context, expense domain.TripExpense) (*dm_svc_db.TripExpense, error) {
-	s.logger.Info("Updating trip expense", "tripID", expense.TripID)
-
-	trip, err := s.queries.UpdateTripExpense(ctx, dm_svc_db.UpdateTripExpenseParams{
-		TripID:     int32(expense.TripID),
-		ExpensesID: int32(expense.ExpenseID),
-		Cost:       expense.Cost,
-		ReceiptUrl: &expense.ImageURL,
-		Remark:     &expense.Remark,
-		TransactionDate: pgtype.Date{
-			Time:  time.Time(expense.TransactionDate),
-			Valid: true,
-		},
-	})
-	if err != nil {
-		return nil, err
+// UpdateTripExpense edits one trip expense entry by its id. Nil fields keep the saved value.
+func (s *DriverService) UpdateTripExpense(ctx context.Context, params dm_svc_db.UpdateTripExpenseParams) (dm_svc_db.TripExpense, error) {
+	s.logger.Info("Updating trip expense", "id", params.ID)
+	expense, err := s.queries.UpdateTripExpense(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.TripExpense{}, ErrTripExpenseNotFound
 	}
-	return &trip, nil
+	return expense, err
+}
+
+// CreateFuelLog logs one fill-up. The car is required, but when a trip is given
+// and car_id is 0, the trip's car is used. The driver is the trip's driver, or
+// otherwise the car's current driver; a driver_id in the request overrides both.
+func (s *DriverService) CreateFuelLog(ctx context.Context, params dm_svc_db.CreateFuelLogParams) (dm_svc_db.FuelLog, error) {
+	s.logger.Info("Creating fuel log", "car_id", params.CarID, "trip_id", params.TripID)
+	if params.Amount <= 0 {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: amount must be more than 0", ErrInvalidFuelLog)
+	}
+	if params.Liters.Valid && !params.Liters.Decimal.IsPositive() {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: liters must be more than 0", ErrInvalidFuelLog)
+	}
+	var tripDriverID *int32
+	if params.TripID != nil {
+		trip, err := s.queries.GetTripDetail(ctx, *params.TripID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dm_svc_db.FuelLog{}, ErrTripNotFound
+		}
+		if err != nil {
+			return dm_svc_db.FuelLog{}, fmt.Errorf("failed to get trip: %w", err)
+		}
+		tripDriverID = &trip.DriverID
+		if params.CarID == 0 && trip.CarID != nil {
+			params.CarID = *trip.CarID
+		}
+	}
+	if params.CarID == 0 {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: car_id is required (no trip, or the trip has no car)", ErrInvalidFuelLog)
+	}
+	car, err := s.queries.GetCarByID(ctx, params.CarID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.FuelLog{}, ErrCarNotFound
+	}
+	if err != nil {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("failed to get car: %w", err)
+	}
+	driverID := car.CurrentDriverID
+	if tripDriverID != nil {
+		driverID = tripDriverID
+	}
+	if params.DriverID == nil {
+		params.DriverID = driverID
+	} else if _, err := s.queries.GetDriverByID(ctx, *params.DriverID); errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.FuelLog{}, ErrDriverNotFound
+	} else if err != nil {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("failed to get driver: %w", err)
+	}
+	if !params.FuelDate.Valid {
+		params.FuelDate = pgtype.Date{Time: time.Now(), Valid: true}
+	}
+	return s.queries.CreateFuelLog(ctx, params)
+}
+
+func (s *DriverService) ListFuelLogs(ctx context.Context, params dm_svc_db.ListFuelLogsParams) ([]dm_svc_db.FuelLog, error) {
+	logs, err := s.queries.ListFuelLogs(ctx, params)
+	if logs == nil && err == nil {
+		logs = []dm_svc_db.FuelLog{} // JSON [] instead of null
+	}
+	return logs, err
+}
+
+// UpdateFuelLog corrects a fill-up. Nil fields keep the saved value.
+func (s *DriverService) UpdateFuelLog(ctx context.Context, params dm_svc_db.UpdateFuelLogParams) (dm_svc_db.FuelLog, error) {
+	s.logger.Info("Updating fuel log", "id", params.ID)
+	if params.Amount.Valid && !params.Amount.Decimal.IsPositive() {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: amount must be more than 0", ErrInvalidFuelLog)
+	}
+	if params.Liters.Valid && !params.Liters.Decimal.IsPositive() {
+		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: liters must be more than 0", ErrInvalidFuelLog)
+	}
+	fuel, err := s.queries.UpdateFuelLog(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.FuelLog{}, ErrFuelLogNotFound
+	}
+	return fuel, err
+}
+
+func (s *DriverService) DeleteFuelLog(ctx context.Context, id int32) error {
+	s.logger.Info("Deleting fuel log", "id", id)
+	rows, err := s.queries.DeleteFuelLog(ctx, id)
+	if err != nil {
+		return fmt.Errorf("failed to delete fuel log: %w", err)
+	}
+	if rows == 0 {
+		return ErrFuelLogNotFound
+	}
+	return nil
+}
+
+// ListCosts returns the fuel, trip and driver cost history, newest first.
+func (s *DriverService) ListCosts(ctx context.Context, params dm_svc_db.ListCostsParams) ([]dm_svc_db.ListCostsRow, error) {
+	if params.CostType != nil {
+		switch *params.CostType {
+		case "fuel", "trip", "driver":
+		default:
+			return nil, ErrInvalidCostFilter
+		}
+	}
+	costs, err := s.queries.ListCosts(ctx, params)
+	if costs == nil && err == nil {
+		costs = []dm_svc_db.ListCostsRow{} // JSON [] instead of null
+	}
+	return costs, err
 }

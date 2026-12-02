@@ -471,6 +471,21 @@ type Expense struct {
 	Name string `json:"name"`
 }
 
+type FuelLog struct {
+	ID         int32               `json:"id"`
+	CarID      int32               `json:"car_id"`
+	TripID     *int32              `json:"trip_id"`
+	DriverID   *int32              `json:"driver_id"`
+	Amount     float64             `json:"amount"`
+	Liters     decimal.NullDecimal `json:"liters"`
+	FuelDate   pgtype.Date         `json:"fuel_date"`
+	ReceiptUrl *string             `json:"receipt_url"`
+	Notes      *string             `json:"notes"`
+	CreatedBy  pgtype.UUID         `json:"created_by"`
+	CreatedAt  pgtype.Timestamp    `json:"created_at"`
+	UpdatedAt  pgtype.Timestamp    `json:"updated_at"`
+}
+
 type MaintenanceLog struct {
 	ID              int32            `json:"id"`
 	CarID           int32            `json:"car_id"`
@@ -558,6 +573,8 @@ type Trip struct {
 	CoDriverName      *string             `json:"co_driver_name"`
 	ClientPhoneNumber *string             `json:"client_phone_number"`
 	SettlementDueDate pgtype.Date         `json:"settlement_due_date"`
+	Reference         *string             `json:"reference"`
+	CarID             *int32              `json:"car_id"`
 }
 
 type TripExpense struct {
@@ -568,6 +585,7 @@ type TripExpense struct {
 	Cost            float64          `json:"cost"`
 	TransactionDate pgtype.Date      `json:"transaction_date"`
 	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	ID              int32            `json:"id"`
 }
 
 type User struct {

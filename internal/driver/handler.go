@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Robotech-Org/driver-management/internal/auth"
@@ -390,6 +391,7 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 		ClientName        string        `json:"client_name"`
 		ClientPhoneNumber string        `json:"client_phone_number"`
 		SettlementDueDate domain.MyTime `json:"settlement_due_date"`
+		Reference         string        `json:"reference"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
@@ -429,6 +431,7 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 			TripStatus: dm_svc_db.TripStatusPLANNED,
 			Valid:      true,
 		},
+		Reference: &req.Reference,
 	}
 	tripID, err := h.service.CreateTrip(r.Context(), tripData)
 	if err != nil {
@@ -472,6 +475,7 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 		ClientName        *string        `json:"client_name"`
 		ClientPhoneNumber *string        `json:"client_phone_number"`
 		SettlementDueDate *domain.MyTime `json:"settlement_due_date"`
+		Reference         *string        `json:"reference"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
@@ -493,6 +497,7 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 		CoDriverName:      req.CoDriverName,
 		ClientName:        req.ClientName,
 		ClientPhoneNumber: req.ClientPhoneNumber,
+		Reference:         req.Reference,
 	}
 
 	// driver_id and total_cost are NOT NULL, so sqlc made them plain values that
@@ -714,15 +719,12 @@ func (h *DriverHandler) CreateTripExpenseHandler(w http.ResponseWriter, r *http.
 
 	res, err := h.service.CreateTripExpenseService(r.Context(), expenseTrip)
 	if err != nil {
-		if err.Error() == "expense for this trip already exists" {
-			responses.ErrorJSONResponse(err, http.StatusConflict, w, nil)
-			return
-		}
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 
-	responses.SuccessJSONResponse("expense added successfully", res.TripID, http.StatusOK, w)
+	// Returns the whole entry, including its id, which is needed to edit it.
+	responses.SuccessJSONResponse("expense added successfully", res, http.StatusOK, w)
 }
 
 // func (h *DriverHandler) CreateTripExpenseHandler(w http.ResponseWriter, r *http.Request) {
@@ -1075,13 +1077,18 @@ func isPermanentDelete(r *http.Request) (bool, error) {
 func errorStatus(err error) int {
 	switch {
 	case errors.Is(err, ErrInvalidMaintenance),
-		errors.Is(err, ErrInvalidTripStatus):
+		errors.Is(err, ErrInvalidTripStatus),
+		errors.Is(err, ErrInvalidTripReference),
+		errors.Is(err, ErrInvalidFuelLog),
+		errors.Is(err, ErrInvalidCostFilter):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDriverNotFound),
 		errors.Is(err, ErrCarNotFound),
 		errors.Is(err, ErrTripNotFound),
 		errors.Is(err, ErrMaintenanceNotFound),
-		errors.Is(err, ErrMaintenanceExpenseNotFound):
+		errors.Is(err, ErrMaintenanceExpenseNotFound),
+		errors.Is(err, ErrTripExpenseNotFound),
+		errors.Is(err, ErrFuelLogNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, ErrDriverNotInactive),
 		errors.Is(err, ErrDriverHasHistory),
@@ -1092,7 +1099,8 @@ func errorStatus(err error) int {
 		errors.Is(err, ErrMaintenanceCompleted),
 		errors.Is(err, ErrDriverBusy),
 		errors.Is(err, ErrCarBusy),
-		errors.Is(err, ErrDriverHasCar):
+		errors.Is(err, ErrDriverHasCar),
+		errors.Is(err, ErrTripReferenceTaken):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
@@ -1195,104 +1203,47 @@ func (h *DriverHandler) RegisterReturnPayment(w http.ResponseWriter, r *http.Req
 	responses.SuccessJSONResponse("return payment created successfully", payment, http.StatusOK, w)
 }
 
+// UpdateTripExpense edits one trip expense entry: PATCH /finance/trip-expense/{id},
+// where id is the entry's id. Every field is optional; a missing one keeps its value.
 func (h *DriverHandler) UpdateTripExpense(w http.ResponseWriter, r *http.Request) {
-	tripID, err := strconv.Atoi(chi.URLParam(r, "id"))
+	id, err := parseIDParam(r, "id")
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		responses.ErrorJSONResponse(errors.New("invalid trip expense id"), http.StatusBadRequest, w, nil)
 		return
 	}
-
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-
-	var receiptURL string
-
-	file, header, err := r.FormFile("receipt")
-	if err != nil {
-		// if !errors.Is(err, http.ErrMissingFile) {
-		// 	responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
-		// 	return
-		// }
-		log.Printf("No receipt uploaded")
-		// No receipt uploaded → proceed without uploading
-	} else {
-		defer file.Close()
-
-		h.logger.Info("Uploading receipt", "filename", header.Filename, "size", header.Size)
-
-		receiptURL, err = h.uploadFile(r.Context(), file, uploader.UploadParams{})
-		if err != nil {
-			responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
-			return
-		}
-	}
-
-	expenseIDStr := r.FormValue("expense_id")
-	if expenseIDStr == "" {
-		responses.ErrorJSONResponse(errors.New("expense_id is required"), http.StatusBadRequest, w, nil)
+	params := dm_svc_db.UpdateTripExpenseParams{ID: id}
+	if params.ExpensesID, err = optionalInt(r, "expense_id"); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-
-	costStr := r.FormValue("cost")
-	if costStr == "" {
-		responses.ErrorJSONResponse(errors.New("cost is required"), http.StatusBadRequest, w, nil)
-		return
-	}
-
-	cost, err := strconv.ParseFloat(costStr, 64)
+	cost, err := optionalFloat(r, "cost")
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-
-	expenseID, err := strconv.Atoi(expenseIDStr)
-	if err != nil {
+	if cost != nil {
+		params.Cost = NewNullDecimalFromFloat(*cost)
+	}
+	if params.TransactionDate, err = optionalDate(r, "transaction_date"); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
-
-	dateStr := r.FormValue("transaction_date")
-	if dateStr == "" {
-		responses.ErrorJSONResponse(errors.New("transaction_date is required"), http.StatusBadRequest, w, nil)
-		return
-	}
-
-	parsedTime, err := time.Parse("2006-01-02T15:04", dateStr)
-	if err != nil {
-		responses.ErrorJSONResponse(fmt.Errorf("invalid date format: %v", err), http.StatusBadRequest, w, nil)
-		return
-	}
-
-	transactionDate := domain.MyTime(parsedTime)
-
-	remark := r.FormValue("remark")
-	if remark == "" {
-		responses.ErrorJSONResponse(errors.New("remark is required"), http.StatusBadRequest, w, nil)
-		return
-	}
-
-	expenseTrip := domain.TripExpense{
-		TripID:          tripID,
-		ExpenseID:       expenseID,
-		Cost:            cost,
-		ImageURL:        receiptURL,
-		Remark:          remark,
-		TransactionDate: transactionDate,
-	}
-
-	res, err := h.service.UpdateTripExpense(r.Context(), expenseTrip)
-	if err != nil {
-		if err.Error() == "expense for this trip already exists" {
-			responses.ErrorJSONResponse(err, http.StatusConflict, w, nil)
-			return
-		}
+	params.Remark = optionalText(r, "remark")
+	if params.ReceiptUrl, err = h.receiptFromForm(r); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return
 	}
 
-	responses.SuccessJSONResponse("expense created successfully", res, http.StatusCreated, w)
+	res, err := h.service.UpdateTripExpense(r.Context(), params)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("expense updated successfully", res, http.StatusOK, w)
 }
 
 func (h *DriverHandler) UpdateAdvancePayment(w http.ResponseWriter, r *http.Request) {
@@ -1357,4 +1308,259 @@ func (h *DriverHandler) UpdateSettlementPayment(w http.ResponseWriter, r *http.R
 	}
 
 	responses.SuccessJSONResponse("settlement payment updated successfully", transaction, http.StatusOK, w)
+}
+
+// ===== Form and query helpers =====
+
+// optionalInt reads an integer form or query value; empty means not sent.
+func optionalInt(r *http.Request, key string) (*int32, error) {
+	value := strings.TrimSpace(r.FormValue(key))
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be a whole number", key)
+	}
+	n := int32(parsed)
+	return &n, nil
+}
+
+// optionalFloat reads a number form or query value; empty means not sent.
+func optionalFloat(r *http.Request, key string) (*float64, error) {
+	value := strings.TrimSpace(r.FormValue(key))
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be a number", key)
+	}
+	return &parsed, nil
+}
+
+// optionalDate reads a date as 2006-01-02 or 2006-01-02T15:04; empty means not sent.
+func optionalDate(r *http.Request, key string) (pgtype.Date, error) {
+	value := strings.TrimSpace(r.FormValue(key))
+	if value == "" {
+		return pgtype.Date{}, nil
+	}
+	for _, layout := range []string{"2006-01-02", "2006-01-02T15:04", "2006-01-02T15:04:05"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return pgtype.Date{Time: parsed, Valid: true}, nil
+		}
+	}
+	return pgtype.Date{}, fmt.Errorf("%s must look like 2026-12-31", key)
+}
+
+// optionalText reads a text form value; empty means not sent.
+func optionalText(r *http.Request, key string) *string {
+	value := strings.TrimSpace(r.FormValue(key))
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+// receiptFromForm uploads the "receipt" file if one was sent and returns its URL.
+func (h *DriverHandler) receiptFromForm(r *http.Request) (*string, error) {
+	file, header, err := r.FormFile("receipt")
+	if errors.Is(err, http.ErrMissingFile) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	h.logger.Info("Uploading receipt", "filename", header.Filename, "size", header.Size)
+	url, err := h.uploadFile(r.Context(), file, uploader.UploadParams{})
+	if err != nil {
+		return nil, err
+	}
+	return &url, nil
+}
+
+// ===== Fuel log =====
+
+// CreateFuelLog: POST /finance/fuel (multipart form).
+// Fields: car_id (required unless trip_id has a car), amount (required), trip_id, driver_id, liters,
+// fuel_date (2026-12-31, default today), notes, receipt (file).
+func (h *DriverHandler) CreateFuelLog(w http.ResponseWriter, r *http.Request) {
+	userID, ok := auth.GetUserIDFromContext(r.Context())
+	if !ok {
+		responses.ErrorJSONResponse(errors.New("authentication required"), http.StatusUnauthorized, w, nil)
+		return
+	}
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid user ID in token"), http.StatusInternalServerError, w, nil)
+		return
+	}
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+
+	params := dm_svc_db.CreateFuelLogParams{
+		CreatedBy: pgtype.UUID{Bytes: userUUID, Valid: true},
+		Notes:     optionalText(r, "notes"),
+	}
+	carID, err := optionalInt(r, "car_id")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if carID != nil {
+		params.CarID = *carID // 0 means "use the trip's car"; the service checks it
+	}
+	amount, err := optionalFloat(r, "amount")
+	if err == nil && amount == nil {
+		err = errors.New("amount is required")
+	}
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	params.Amount = *amount
+	if params.TripID, err = optionalInt(r, "trip_id"); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if params.DriverID, err = optionalInt(r, "driver_id"); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	liters, err := optionalFloat(r, "liters")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if liters != nil {
+		params.Liters = NewNullDecimalFromFloat(*liters)
+	}
+	if params.FuelDate, err = optionalDate(r, "fuel_date"); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if params.ReceiptUrl, err = h.receiptFromForm(r); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		return
+	}
+
+	fuel, err := h.service.CreateFuelLog(r.Context(), params)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("fuel logged successfully", fuel, http.StatusCreated, w)
+}
+
+// ListFuelLogs: GET /finance/fuel?car_id=&trip_id=&driver_id=&from=2026-12-01&to=2026-12-31
+func (h *DriverHandler) ListFuelLogs(w http.ResponseWriter, r *http.Request) {
+	var params dm_svc_db.ListFuelLogsParams
+	var err error
+	if params.CarID, err = optionalInt(r, "car_id"); err == nil {
+		if params.TripID, err = optionalInt(r, "trip_id"); err == nil {
+			if params.DriverID, err = optionalInt(r, "driver_id"); err == nil {
+				if params.FromDate, err = optionalDate(r, "from"); err == nil {
+					params.ToDate, err = optionalDate(r, "to")
+				}
+			}
+		}
+	}
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	logs, err := h.service.ListFuelLogs(r.Context(), params)
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("fuel logs retrieved successfully", logs, http.StatusOK, w)
+}
+
+// UpdateFuelLog: PATCH /finance/fuel/{id} (multipart form). Fields: amount,
+// liters, fuel_date, notes, receipt. A missing field keeps its value.
+func (h *DriverHandler) UpdateFuelLog(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid fuel log id"), http.StatusBadRequest, w, nil)
+		return
+	}
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	params := dm_svc_db.UpdateFuelLogParams{ID: id, Notes: optionalText(r, "notes")}
+	amount, err := optionalFloat(r, "amount")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if amount != nil {
+		params.Amount = NewNullDecimalFromFloat(*amount)
+	}
+	liters, err := optionalFloat(r, "liters")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if liters != nil {
+		params.Liters = NewNullDecimalFromFloat(*liters)
+	}
+	if params.FuelDate, err = optionalDate(r, "fuel_date"); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	if params.ReceiptUrl, err = h.receiptFromForm(r); err != nil {
+		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		return
+	}
+
+	fuel, err := h.service.UpdateFuelLog(r.Context(), params)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("fuel log updated successfully", fuel, http.StatusOK, w)
+}
+
+// DeleteFuelLog: DELETE /finance/fuel/{id}
+func (h *DriverHandler) DeleteFuelLog(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid fuel log id"), http.StatusBadRequest, w, nil)
+		return
+	}
+	if err := h.service.DeleteFuelLog(r.Context(), id); err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("fuel log deleted successfully", nil, http.StatusOK, w)
+}
+
+// ListCosts: GET /finance/costs?type=fuel|trip|driver&trip_id=&driver_id=&car_id=&from=&to=
+func (h *DriverHandler) ListCosts(w http.ResponseWriter, r *http.Request) {
+	params := dm_svc_db.ListCostsParams{CostType: optionalText(r, "type")}
+	var err error
+	if params.TripID, err = optionalInt(r, "trip_id"); err == nil {
+		if params.DriverID, err = optionalInt(r, "driver_id"); err == nil {
+			if params.CarID, err = optionalInt(r, "car_id"); err == nil {
+				if params.FromDate, err = optionalDate(r, "from"); err == nil {
+					params.ToDate, err = optionalDate(r, "to")
+				}
+			}
+		}
+	}
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	costs, err := h.service.ListCosts(r.Context(), params)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("costs retrieved successfully", costs, http.StatusOK, w)
 }

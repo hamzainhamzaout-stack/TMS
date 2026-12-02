@@ -153,6 +153,7 @@ FOR UPDATE;
 SELECT (
     EXISTS (SELECT 1 FROM trip WHERE trip.driver_id = sqlc.arg('driver_id'))
     OR EXISTS (SELECT 1 FROM driver_ledger WHERE driver_ledger.driver_id = sqlc.arg('driver_id'))
+    OR EXISTS (SELECT 1 FROM fuel_logs WHERE fuel_logs.driver_id = sqlc.arg('driver_id'))
 )::bool AS has_history;
 
 -- Also deletes the driver's trips, ledger and GPS data (ON DELETE CASCADE).
@@ -225,7 +226,12 @@ WHERE id = $1
 FOR UPDATE;
 
 -- name: CarHasMaintenance :one
-SELECT EXISTS (SELECT 1 FROM maintenance_logs WHERE car_id = $1);
+-- Also counts fuel logs: they are the car's history too.
+SELECT (
+    EXISTS (SELECT 1 FROM maintenance_logs WHERE maintenance_logs.car_id = $1)
+    OR EXISTS (SELECT 1 FROM fuel_logs WHERE fuel_logs.car_id = $1)
+    OR EXISTS (SELECT 1 FROM trip WHERE trip.car_id = $1)
+)::bool AS has_history;
 
 -- maintenance_logs.car_id has no foreign key, so always check CarHasMaintenance
 -- first, in the same transaction as LockCar.
@@ -250,8 +256,10 @@ WHERE id = $2
 RETURNING *;
 
 -- name: CreateTrip :one
-INSERT INTO trip(driver_id, total_cost, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status)
-VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+-- car_id is the driver's current car (NULL if they have none); one car per driver.
+INSERT INTO trip(driver_id, total_cost, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
+VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+       (SELECT cars.id FROM cars WHERE cars.current_driver_id = $1))
 RETURNING *;
 
 -- name: AddExpensesToTrip :exec
@@ -319,6 +327,7 @@ SELECT
   COALESCE(
     (SELECT json_agg(
       json_build_object(
+        'id', te.id,
         'expense_id', te.expenses_id,
         'expense_name', e.name,
         'cost', te.cost,
@@ -599,8 +608,16 @@ SET
     updated_at          = NOW(),
     item_weight         = COALESCE($18, item_weight),
     co_driver_name      = COALESCE($19, co_driver_name),
-    settlement_due_date = COALESCE($20, settlement_due_date)
-WHERE id = $1
+    settlement_due_date = COALESCE($20, settlement_due_date),
+    reference           = COALESCE($21, reference),
+    -- An open trip moved to another driver uses that driver's car.
+    -- Finished trips keep the car they were done with.
+    car_id              = CASE
+        WHEN $2 IS DISTINCT FROM trip.driver_id AND trip.status IN ('PLANNED', 'IN_TRANSIT')
+            THEN (SELECT cars.id FROM cars WHERE cars.current_driver_id = $2)
+        ELSE trip.car_id
+    END
+WHERE trip.id = $1
 RETURNING *;
 
 -- DriverHasOpenTrip: a driver (and their car) is busy while they have an active
@@ -622,14 +639,112 @@ RETURNING *;
 
 
 -- name: UpdateTripExpense :one
+-- Edits one expense entry by its id. A NULL value keeps the saved one.
 UPDATE trip_expenses
 SET
-    cost = COALESCE($3, cost),
-    receipt_url = COALESCE($4, receipt_url),
-    remark = COALESCE($5, remark),
-    transaction_date = COALESCE($6, transaction_date),
+    expenses_id = COALESCE(sqlc.narg('expenses_id'), expenses_id),
+    cost = COALESCE(sqlc.narg('cost'), cost),
+    receipt_url = COALESCE(sqlc.narg('receipt_url'), receipt_url),
+    remark = COALESCE(sqlc.narg('remark'), remark),
+    transaction_date = COALESCE(sqlc.narg('transaction_date'), transaction_date),
     updated_at = NOW()
-WHERE trip_id = $1 AND expenses_id = $2
+WHERE id = sqlc.arg('id')
 RETURNING *;
 
  
+
+-- ===== Fuel log =====
+
+-- name: CreateFuelLog :one
+INSERT INTO fuel_logs (car_id, trip_id, driver_id, amount, liters, fuel_date, receipt_url, notes, created_by)
+VALUES (
+    sqlc.arg('car_id'), sqlc.narg('trip_id'), sqlc.narg('driver_id'), sqlc.arg('amount'),
+    sqlc.narg('liters'), sqlc.arg('fuel_date'), sqlc.narg('receipt_url'), sqlc.narg('notes'),
+    sqlc.narg('created_by')
+)
+RETURNING *;
+
+-- name: GetFuelLog :one
+SELECT * FROM fuel_logs WHERE id = $1;
+
+-- name: ListFuelLogs :many
+-- Every filter is optional; a NULL filter matches everything.
+SELECT * FROM fuel_logs
+WHERE (sqlc.narg('car_id')::int IS NULL OR car_id = sqlc.narg('car_id'))
+  AND (sqlc.narg('trip_id')::int IS NULL OR trip_id = sqlc.narg('trip_id'))
+  AND (sqlc.narg('driver_id')::int IS NULL OR driver_id = sqlc.narg('driver_id'))
+  AND (sqlc.narg('from_date')::date IS NULL OR fuel_date >= sqlc.narg('from_date'))
+  AND (sqlc.narg('to_date')::date IS NULL OR fuel_date <= sqlc.narg('to_date'))
+ORDER BY fuel_date DESC, id DESC;
+
+-- name: UpdateFuelLog :one
+-- A NULL value keeps the saved one. Car, trip and driver stay as logged.
+UPDATE fuel_logs
+SET
+    amount      = COALESCE(sqlc.narg('amount'), amount),
+    liters      = COALESCE(sqlc.narg('liters'), liters),
+    fuel_date   = COALESCE(sqlc.narg('fuel_date'), fuel_date),
+    receipt_url = COALESCE(sqlc.narg('receipt_url'), receipt_url),
+    notes       = COALESCE(sqlc.narg('notes'), notes),
+    updated_at  = NOW()
+WHERE id = sqlc.arg('id')
+RETURNING *;
+
+-- name: DeleteFuelLog :execrows
+DELETE FROM fuel_logs WHERE id = $1;
+
+-- ===== Cost history =====
+
+-- name: ListCosts :many
+-- One history of fuel, trip and driver costs, newest first. Each row says where
+-- it comes from (source + source_id). This only lists records; it does not
+-- decide which of them add up to a trip's real cost (see trip cash vs expenses).
+-- car_id matches fuel rows and trip rows (through the trip's car). Driver pay
+-- is not tied to a car. Old finished trips may have no car.
+-- Rows saved without a date use the time they were recorded.
+SELECT * FROM (
+    SELECT
+        'trip'::text AS cost_type,
+        'trip_expense'::text AS source,
+        te.id AS source_id,
+        COALESCE(te.transaction_date::timestamp, te.updated_at) AS cost_date,
+        te.cost::numeric AS amount,
+        t.id AS trip_id,
+        t.driver_id AS driver_id,
+        t.car_id AS car_id,
+        e.name::text AS description,
+        te.remark AS notes,
+        te.receipt_url AS receipt_url
+    FROM trip_expenses te
+    JOIN expenses e ON e.id = te.expenses_id
+    -- LEFT JOIN only so sqlc types trip_id/driver_id as nullable; every expense has a trip.
+    LEFT JOIN trip t ON t.id = te.trip_id
+
+    UNION ALL
+    SELECT
+        'trip', 'trip_transaction', tx.id, COALESCE(tx.transaction_date, tx.created_at), tx.amount,
+        tx.trip_id, t.driver_id, t.car_id, tx.category::text, tx.notes, NULL::text
+    FROM transactions tx
+    JOIN trip t ON t.id = tx.trip_id
+    WHERE tx.category IN ('EXPENSE_TRIP', 'EXPENSE_OVERHEAD')
+
+    UNION ALL
+    SELECT
+        'driver', 'driver_ledger', dl.id, dl.created_at, dl.amount,
+        dl.related_trip_id, dl.driver_id, NULL::int, dl.entry_type::text, dl.notes, NULL::text
+    FROM driver_ledger dl
+
+    UNION ALL
+    SELECT
+        'fuel', 'fuel_log', f.id, f.fuel_date::timestamp, f.amount,
+        f.trip_id, f.driver_id, f.car_id,
+        ('Fuel' || COALESCE(' ' || f.liters::text || ' L', ''))::text, f.notes, f.receipt_url
+    FROM fuel_logs f
+) c
+WHERE (sqlc.narg('cost_type')::text IS NULL OR c.cost_type = sqlc.narg('cost_type'))
+  AND (sqlc.narg('trip_id')::int IS NULL OR c.trip_id = sqlc.narg('trip_id'))
+  AND (sqlc.narg('driver_id')::int IS NULL OR c.driver_id = sqlc.narg('driver_id'))
+  AND (sqlc.narg('car_id')::int IS NULL OR c.car_id = sqlc.narg('car_id'))
+  AND (sqlc.narg('from_date')::date IS NULL OR c.cost_date >= sqlc.narg('from_date')::date)
+  AND (sqlc.narg('to_date')::date IS NULL OR c.cost_date < sqlc.narg('to_date')::date + 1)
+ORDER BY c.cost_date DESC NULLS LAST, c.source, c.source_id DESC;

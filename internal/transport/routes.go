@@ -210,6 +210,13 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 		financeRoute.Post("/driver-pay", di.DriverHandler.RegisterDriverPayment)
 		financeRoute.Post("/trip-overhead", di.DriverHandler.RegisterTripOverhead)
 		financeRoute.Post("/trip-return", di.DriverHandler.RegisterReturnPayment)
+		financeRoute.Route("/fuel", func(r chi.Router) {
+			r.Get("/", di.DriverHandler.ListFuelLogs)
+			r.Post("/", di.DriverHandler.CreateFuelLog)
+			r.Patch("/{id}", di.DriverHandler.UpdateFuelLog)
+			r.Delete("/{id}", di.DriverHandler.DeleteFuelLog)
+		})
+		financeRoute.Get("/costs", di.DriverHandler.ListCosts)
 	})
 
 	router.Route("/user", func(userRoute chi.Router) {

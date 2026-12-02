@@ -2372,19 +2372,14 @@ paths:
           type: "file"
       responses:
         "200":
-          description: "Expense added. `data` is the trip id (an integer)."
+          description: "Expense added. `data` is the new entry, including its `id`. A trip can have the same expense type more than once."
           schema:
             allOf:
               - $ref: "#/definitions/SuccessResponse"
               - type: "object"
                 properties:
                   data:
-                    type: "integer"
-                    format: "int32"
-        "409":
-          description: "Expense for this trip already exists"
-          schema:
-            $ref: "#/definitions/ErrorResponse"
+                    $ref: "#/definitions/TripExpenseRecord"
         "400":
           $ref: "#/responses/BadRequest"
         "401":
@@ -2397,8 +2392,8 @@ paths:
   /finance/trip-expense/{id}:
     patch:
       tags: ["Finance"]
-      summary: "Update a trip expense (with optional receipt upload)"
-      description: "`id` is the **trip id**; the expense row is identified by `trip id + expense_id`. `remark` is required here (unlike create). If no new `receipt` is sent, the stored receipt URL is replaced with an empty value."
+      summary: "Update one trip expense entry (with optional receipt upload)"
+      description: "`id` is the **expense entry id** (the `id` returned when it was added, also in trip detail `expenses[].id`). Every field is optional; a field you leave out keeps its saved value, including the receipt."
       security:
         - CookieAuth: []
       consumes:
@@ -2413,31 +2408,32 @@ paths:
           format: "int32"
         - name: "expense_id"
           in: "formData"
-          required: true
+          required: false
           type: "integer"
           format: "int32"
+          description: "Change the expense type"
         - name: "cost"
           in: "formData"
-          required: true
+          required: false
           type: "number"
           format: "double"
         - name: "transaction_date"
           in: "formData"
-          required: true
+          required: false
           type: "string"
-          description: "Format: `2006-01-02T15:04`"
+          description: "`2006-01-02` or `2006-01-02T15:04`"
         - name: "remark"
           in: "formData"
-          required: true
+          required: false
           type: "string"
         - name: "receipt"
           in: "formData"
-          description: "Optional receipt file"
+          description: "Optional new receipt file"
           required: false
           type: "file"
       responses:
-        "201":
-          description: "Expense updated (note: status code is 201)"
+        "200":
+          description: "Expense updated"
           schema:
             allOf:
               - $ref: "#/definitions/SuccessResponse"
@@ -2445,14 +2441,14 @@ paths:
                 properties:
                   data:
                     $ref: "#/definitions/TripExpenseRecord"
-        "409":
-          description: "Expense for this trip already exists"
-          schema:
-            $ref: "#/definitions/ErrorResponse"
         "400":
           $ref: "#/responses/BadRequest"
         "401":
           $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Trip expense entry not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           description: "Server or database error. Also returned if a receipt was attached but could not be uploaded; the expense is **not** saved, so let the user try again."
           schema:
@@ -2550,6 +2546,177 @@ paths:
                 properties:
                   data:
                     $ref: "#/definitions/TripRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /finance/fuel:
+    get:
+      tags: ["Finance"]
+      summary: "List fuel logs (fuel history)"
+      description: "Newest first. Every filter is optional."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "car_id", in: "query", required: false, type: "integer", format: "int32"}
+        - {name: "trip_id", in: "query", required: false, type: "integer", format: "int32"}
+        - {name: "driver_id", in: "query", required: false, type: "integer", format: "int32"}
+        - {name: "from", in: "query", required: false, type: "string", description: "First day, `2026-12-01`"}
+        - {name: "to", in: "query", required: false, type: "string", description: "Last day (included), `2026-12-31`"}
+      responses:
+        "200":
+          description: "Fuel logs"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    type: "array"
+                    items:
+                      $ref: "#/definitions/FuelLogRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "500":
+          $ref: "#/responses/InternalError"
+    post:
+      tags: ["Finance"]
+      summary: "Log a fuel fill-up"
+      description: "The trip is optional, so fill-ups between trips can be logged too. Any number of fill-ups per trip. `car_id` can be left out when `trip_id` is sent and that trip has a car. If `driver_id` is not sent, it is the trip's driver when `trip_id` is sent, otherwise the car's current driver."
+      security:
+        - CookieAuth: []
+      consumes:
+        - "multipart/form-data"
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "car_id", in: "formData", required: false, type: "integer", format: "int32", description: "Required unless `trip_id` is sent and the trip has a car"}
+        - {name: "amount", in: "formData", required: true, type: "number", format: "double", description: "Total paid, more than 0"}
+        - {name: "trip_id", in: "formData", required: false, type: "integer", format: "int32"}
+        - {name: "driver_id", in: "formData", required: false, type: "integer", format: "int32"}
+        - {name: "liters", in: "formData", required: false, type: "number", format: "double", description: "More than 0"}
+        - {name: "fuel_date", in: "formData", required: false, type: "string", description: "`2026-12-31` (or `2026-12-31T08:30`). Default: today."}
+        - {name: "notes", in: "formData", required: false, type: "string"}
+        - {name: "receipt", in: "formData", required: false, type: "file"}
+      responses:
+        "201":
+          description: "Fuel logged"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/FuelLogRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Car, trip or driver not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /finance/fuel/{id}:
+    patch:
+      tags: ["Finance"]
+      summary: "Correct a fuel log"
+      description: "Every field is optional; a field you leave out keeps its saved value. Car, trip and driver cannot be changed (delete and log again instead)."
+      security:
+        - CookieAuth: []
+      consumes:
+        - "multipart/form-data"
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "id", in: "path", required: true, type: "integer", format: "int32"}
+        - {name: "amount", in: "formData", required: false, type: "number", format: "double"}
+        - {name: "liters", in: "formData", required: false, type: "number", format: "double"}
+        - {name: "fuel_date", in: "formData", required: false, type: "string"}
+        - {name: "notes", in: "formData", required: false, type: "string"}
+        - {name: "receipt", in: "formData", required: false, type: "file"}
+      responses:
+        "200":
+          description: "Fuel log updated"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/FuelLogRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Fuel log not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+    delete:
+      tags: ["Finance"]
+      summary: "Delete a fuel log"
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "id", in: "path", required: true, type: "integer", format: "int32"}
+      responses:
+        "200":
+          description: "Fuel log deleted"
+          schema:
+            $ref: "#/definitions/SuccessResponse"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Fuel log not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /finance/costs:
+    get:
+      tags: ["Finance"]
+      summary: "Cost history: fuel, trip and driver costs in one list"
+      description: "Newest first. `source` says which table a row comes from: `fuel_log`, `trip_expense` (receipts logged on a trip), `trip_transaction` (trip cash: initial trip cost and overheads) or `driver_ledger` (driver pay). This is a history only: do not add `trip_expense` and `trip_transaction` together as a trip's total, since how they relate is not decided yet. `car_id` matches fuel rows and trip rows (through the trip's car); driver pay is not tied to a car. Trips finished before cars were recorded on trips have no car."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "type", in: "query", required: false, type: "string", enum: ["fuel", "trip", "driver"]}
+        - {name: "trip_id", in: "query", required: false, type: "integer", format: "int32"}
+        - {name: "driver_id", in: "query", required: false, type: "integer", format: "int32"}
+        - {name: "car_id", in: "query", required: false, type: "integer", format: "int32"}
+        - {name: "from", in: "query", required: false, type: "string", description: "First day, `2026-12-01`"}
+        - {name: "to", in: "query", required: false, type: "string", description: "Last day (included), `2026-12-31`"}
+      responses:
+        "200":
+          description: "Costs"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    type: "array"
+                    items:
+                      $ref: "#/definitions/CostRecord"
         "400":
           $ref: "#/responses/BadRequest"
         "401":
@@ -3052,8 +3219,13 @@ definitions:
         format: "int32"
   TripInput:
     type: "object"
-    description: "All fields are written on update too (send the full trip, not only changed fields)."
+    description: "On update (PATCH) every field is optional: a field you leave out keeps its saved value."
     properties:
+      reference:
+        type: "string"
+        maxLength: 100
+        example: "REF-2026-0042"
+        description: "Optional reference typed in by people. Unique across trips (ignoring upper/lower case); a duplicate gives 409. Spaces around it are trimmed; empty means not set."
       driver_id:
         type: "integer"
         format: "int32"
@@ -3093,6 +3265,14 @@ definitions:
   TripRecord:
     type: "object"
     properties:
+      car_id:
+        type: "integer"
+        format: "int32"
+        x-nullable: true
+        description: "Car used on the trip. Set automatically from the driver's current car when the trip is created; follows the driver if an open trip is moved to another driver. Not sent in requests."
+      reference:
+        type: "string"
+        x-nullable: true
       id:
         type: "integer"
         format: "int32"
@@ -3181,6 +3361,14 @@ definitions:
   TripDetail:
     type: "object"
     properties:
+      car_id:
+        type: "integer"
+        format: "int32"
+        x-nullable: true
+        description: "Car used on the trip. Set automatically from the driver's current car when the trip is created; follows the driver if an open trip is moved to another driver. Not sent in requests."
+      reference:
+        type: "string"
+        x-nullable: true
       id:
         type: "integer"
         format: "int32"
@@ -3602,6 +3790,9 @@ definitions:
     type: "object"
     description: "Built by Postgres (json_build_object). Numbers are real JSON numbers here."
     properties:
+      id:
+        type: "integer"
+        description: "Id of this expense entry; use it to edit the entry."
       expense_id:
         type: "integer"
       expense_name:
@@ -3750,6 +3941,10 @@ definitions:
   TripExpenseRecord:
     type: "object"
     properties:
+      id:
+        type: "integer"
+        format: "int32"
+        description: "Id of this expense entry; use it to edit the entry."
       trip_id:
         type: "integer"
         format: "int32"
@@ -3774,3 +3969,32 @@ definitions:
         example: "2026-11-25T10:30:00"
         description: "Timestamp without timezone"
         x-nullable: true
+  FuelLogRecord:
+    type: "object"
+    properties:
+      id: {type: "integer", format: "int32"}
+      car_id: {type: "integer", format: "int32"}
+      trip_id: {type: "integer", format: "int32", x-nullable: true}
+      driver_id: {type: "integer", format: "int32", x-nullable: true}
+      amount: {type: "number", format: "double"}
+      liters: {type: "string", x-nullable: true, example: "40.5", description: "Decimal sent as a string"}
+      fuel_date: {type: "string", format: "date", example: "2026-12-02"}
+      receipt_url: {type: "string", x-nullable: true}
+      notes: {type: "string", x-nullable: true}
+      created_by: {type: "string", format: "uuid", x-nullable: true}
+      created_at: {type: "string", example: "2026-12-02T10:30:00"}
+      updated_at: {type: "string", example: "2026-12-02T10:30:00"}
+  CostRecord:
+    type: "object"
+    properties:
+      cost_type: {type: "string", enum: ["fuel", "trip", "driver"]}
+      source: {type: "string", enum: ["fuel_log", "trip_expense", "trip_transaction", "driver_ledger"]}
+      source_id: {type: "integer", format: "int32", description: "Id of the row in its source table"}
+      cost_date: {type: "string", example: "2026-12-02T00:00:00", x-nullable: true}
+      amount: {type: "number", format: "double"}
+      trip_id: {type: "integer", format: "int32", x-nullable: true}
+      driver_id: {type: "integer", format: "int32", x-nullable: true}
+      car_id: {type: "integer", format: "int32", x-nullable: true}
+      description: {type: "string", description: "Expense type name, transaction category, ledger entry type, or \"Fuel 40.5 L\""}
+      notes: {type: "string", x-nullable: true}
+      receipt_url: {type: "string", x-nullable: true}
