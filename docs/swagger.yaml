@@ -476,38 +476,6 @@ paths:
         "500":
           $ref: "#/responses/InternalError"
 
-  /user/password:
-    post:
-      tags: ["Account"]
-      summary: "Set a new password using the reset cookie (first login / after admin reset)"
-      description: "Public endpoint. Reads the `passwordResetToken` cookie set by `POST /login` (valid 15 min), sets the new password and clears the cookie. Mobile clients send `Cookie: passwordResetToken=<reset_token>`. After success, log in again with the new password."
-      consumes:
-        - "application/json"
-      produces:
-        - "application/json"
-      parameters:
-        - in: "body"
-          name: "body"
-          description: "Password reset data"
-          required: true
-          schema:
-            $ref: "#/definitions/PasswordResetBody"
-      responses:
-        "200":
-          description: "Password reset successful"
-          schema:
-            $ref: "#/definitions/SuccessResponse"
-        "400":
-          description: "Missing reset cookie or invalid body"
-          schema:
-            $ref: "#/definitions/ErrorResponse"
-        "403":
-          description: "The account was deleted or deactivated"
-          schema:
-            $ref: "#/definitions/ErrorResponse"
-        "500":
-          $ref: "#/responses/InternalError"
-
   /admin/user:
     post:
       tags: ["Admin - Users"]
@@ -555,10 +523,13 @@ paths:
     get:
       tags: ["Admin - Users"]
       summary: "List all users (admin or manager)"
+      description: "Deleted users are left out. With `deleted=true`, lists only deleted users, so they can be restored."
       security:
         - CookieAuth: []
       produces:
         - "application/json"
+      parameters:
+        - {name: "deleted", in: "query", required: false, type: "boolean", default: false}
       responses:
         "200":
           description: "Users retrieved successfully"
@@ -649,6 +620,46 @@ paths:
           $ref: "#/responses/Forbidden"
         "404":
           $ref: "#/responses/NotFound"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /admin/user/{id}/restore:
+    post:
+      tags: ["Admin - Users"]
+      summary: "Restore a deleted user"
+      description: "Puts back the status the user had before being deleted: `active` users log in with their old password, `uninitialized` users with their one-time code. Users deleted before this was recorded come back as `uninitialized`; use reset-password to give them a new code. Same role rules as delete: a manager cannot restore an admin."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "id", in: "path", required: true, type: "string", format: "uuid"}
+      responses:
+        "200":
+          description: "User restored"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/UserRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "403":
+          description: "A manager tried to restore an admin"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "404":
+          description: "User not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "409":
+          description: "User is not deleted"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
 
@@ -920,6 +931,7 @@ paths:
     patch:
       tags: ["Admin - Drivers"]
       summary: "Update a driver"
+      description: "Sending `status` gives 400: use DELETE to deactivate and `POST /admin/driver/{id}/restore` to restore."
       security:
         - CookieAuth: []
       consumes:
@@ -995,6 +1007,42 @@ paths:
             $ref: "#/definitions/ErrorResponse"
         "409":
           description: "Only with `permanent=true`: the driver is not `inactive`, or has trips or ledger entries. Nothing is deleted."
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
+  /admin/driver/{id}/restore:
+    post:
+      tags: ["Admin - Drivers"]
+      summary: "Restore a deleted (inactive) driver"
+      description: "Undoes `DELETE /admin/driver/{id}`: the driver becomes `active`. Their old car is not given back; assign one with `PATCH /admin/cars/{id}/driver`."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "id", in: "path", required: true, type: "integer", format: "int32"}
+      responses:
+        "200":
+          description: "Driver restored. `data` is the driver."
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    $ref: "#/definitions/DriverRecord"
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Driver not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "409":
+          description: "Driver is not inactive"
           schema:
             $ref: "#/definitions/ErrorResponse"
         "500":
@@ -2276,61 +2324,7 @@ paths:
         "500":
           $ref: "#/responses/InternalError"
 
-  /finance/trip:
-    get:
-      tags: ["Finance"]
-      summary: "Get all trips"
-      security:
-        - CookieAuth: []
-      produces:
-        - "application/json"
-      responses:
-        "200":
-          description: "A list of trips"
-          schema:
-            allOf:
-              - $ref: "#/definitions/SuccessResponse"
-              - type: "object"
-                properties:
-                  data:
-                    type: "array"
-                    items:
-                      $ref: "#/definitions/TripRecord"
-        "401":
-          $ref: "#/responses/Unauthorized"
-        "500":
-          $ref: "#/responses/InternalError"
-
   /finance/trip/{id}:
-    get:
-      tags: ["Finance"]
-      summary: "Get trip detail"
-      security:
-        - CookieAuth: []
-      produces:
-        - "application/json"
-      parameters:
-        - name: "id"
-          in: "path"
-          required: true
-          type: "integer"
-          format: "int32"
-      responses:
-        "200":
-          description: "Trip detail"
-          schema:
-            allOf:
-              - $ref: "#/definitions/SuccessResponse"
-              - type: "object"
-                properties:
-                  data:
-                    $ref: "#/definitions/TripDetail"
-        "400":
-          $ref: "#/responses/BadRequest"
-        "401":
-          $ref: "#/responses/Unauthorized"
-        "500":
-          $ref: "#/responses/InternalError"
     post:
       tags: ["Finance"]
       summary: "Create a trip expense (with optional receipt upload)"
@@ -2453,39 +2447,6 @@ paths:
           description: "Server or database error. Also returned if a receipt was attached but could not be uploaded; the expense is **not** saved, so let the user try again."
           schema:
             $ref: "#/definitions/ErrorResponse"
-
-  /finance/driver-pay:
-    post:
-      tags: ["Finance"]
-      summary: "Register driver payment"
-      security:
-        - CookieAuth: []
-      consumes:
-        - "application/json"
-      produces:
-        - "application/json"
-      parameters:
-        - in: "body"
-          name: "body"
-          required: true
-          schema:
-            $ref: "#/definitions/DriverPayment"
-      responses:
-        "200":
-          description: "Driver payment recorded as a ledger entry"
-          schema:
-            allOf:
-              - $ref: "#/definitions/SuccessResponse"
-              - type: "object"
-                properties:
-                  data:
-                    $ref: "#/definitions/DriverLedgerRecord"
-        "400":
-          $ref: "#/responses/BadRequest"
-        "401":
-          $ref: "#/responses/Unauthorized"
-        "500":
-          $ref: "#/responses/InternalError"
 
   /finance/trip-overhead:
     post:
@@ -3621,17 +3582,6 @@ definitions:
       net_profit:
         type: "number"
         format: "double"
-  DriverPayment:
-    type: "object"
-    required: ["driver_id", "amount"]
-    properties:
-      driver_id:
-        type: "integer"
-      amount:
-        type: "number"
-        format: "double"
-      notes:
-        type: "string"
   TripOverhead:
     type: "object"
     required: ["trip_id", "amount", "method"]

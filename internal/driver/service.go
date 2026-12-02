@@ -23,6 +23,7 @@ import (
 var (
 	ErrDriverNotFound             = errors.New("driver not found")
 	ErrDriverNotInactive          = errors.New("only inactive drivers can be permanently deleted")
+	ErrDriverNotDeleted           = errors.New("this driver is not deleted (inactive), so there is nothing to restore")
 	ErrDriverHasHistory           = errors.New("this driver has trips or ledger entries and cannot be permanently deleted")
 	ErrCarNotFound                = errors.New("car not found")
 	ErrCarInactive                = errors.New("this car is inactive")
@@ -139,6 +140,25 @@ func (s *DriverService) DeleteDriver(ctx context.Context, driverID int32) error 
 
 // PermanentlyDeleteDriver removes an inactive driver who has no trips or ledger
 // entries. Those are refused because the database would delete them too.
+// RestoreDriver undoes a soft delete: the driver becomes active again. Their old
+// car is not given back; assign one with change-driver.
+func (s *DriverService) RestoreDriver(ctx context.Context, driverID int32) (dm_svc_db.Driver, error) {
+	s.logger.Info("Restoring driver", "driverID", driverID)
+	driver, err := s.queries.RestoreDriver(ctx, driverID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, getErr := s.queries.GetDriverByID(ctx, driverID); errors.Is(getErr, pgx.ErrNoRows) {
+			return dm_svc_db.Driver{}, ErrDriverNotFound
+		} else if getErr != nil {
+			return dm_svc_db.Driver{}, fmt.Errorf("failed to get driver: %w", getErr)
+		}
+		return dm_svc_db.Driver{}, ErrDriverNotDeleted
+	}
+	if err != nil {
+		return dm_svc_db.Driver{}, fmt.Errorf("failed to restore driver: %w", err)
+	}
+	return driver, nil
+}
+
 func (s *DriverService) PermanentlyDeleteDriver(ctx context.Context, driverID int32) error {
 	tx, err := s.cfg.DB.Begin(ctx)
 	if err != nil {
@@ -1236,21 +1256,6 @@ func (s *DriverService) GetTripProfitabilityService(ctx context.Context, tripID 
 		TotalExpenses: totalExpenses,
 		NetProfit:     netProfit,
 	}, nil
-}
-
-func (s *DriverService) RegisterDriverPaymentService(ctx context.Context, payment domain.DriverPayment, userID string) (dm_svc_db.DriverLedger, error) {
-	driverID := int32(payment.DriverID)
-	txRecord, err := s.queries.DriverLedger(ctx, dm_svc_db.DriverLedgerParams{
-		DriverID:      driverID,
-		EntryType:     string(dm_svc_db.TransactionCategoryEXPENSEDRIVERPAYROLL),
-		RelatedTripID: nil,
-		Amount:        payment.Amount,
-		Notes:         &payment.Notes,
-	})
-	if err != nil {
-		return dm_svc_db.DriverLedger{}, err
-	}
-	return txRecord, nil
 }
 
 func (s *DriverService) RegisterTripOverheadService(ctx context.Context, overhead domain.TripOverhead, userID string) (dm_svc_db.Transaction, error) {

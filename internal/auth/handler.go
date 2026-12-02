@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Robotech-Org/driver-management/internal/data/dm_svc_db"
 	"github.com/Robotech-Org/driver-management/internal/domain"
 	"github.com/Robotech-Org/driver-management/utils/responses"
 	validator "github.com/Robotech-Org/driver-management/utils/validators"
@@ -37,6 +38,8 @@ func userErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrUserNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, ErrUserNotDeleted):
+		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
 	}
@@ -419,42 +422,73 @@ func (ah *AuthHandler) DeleteRoleHandler(w http.ResponseWriter, r *http.Request)
 	responses.SuccessJSONResponse("Role deleted successfully", nil, http.StatusOK, w)
 }
 
+// userResponse is a user as sent to clients: DB-only fields (password_hash) never leave.
+type userResponse struct {
+	ID          string    `json:"id"`
+	UserName    string    `json:"user_name"`
+	FirstName   string    `json:"first_name"`
+	LastName    string    `json:"last_name"`
+	PhoneNumber string    `json:"phone_number"`
+	RoleID      int32     `json:"role_id"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func toUserResponse(u dm_svc_db.User) userResponse {
+	return userResponse{
+		ID:          u.ID.String(),
+		UserName:    u.UserName,
+		FirstName:   u.FirstName,
+		LastName:    u.LastName,
+		PhoneNumber: u.PhoneNumber,
+		RoleID:      u.RoleID,
+		Status:      string(u.Status),
+		CreatedAt:   u.CreatedAt,
+		UpdatedAt:   u.UpdatedAt,
+	}
+}
+
+// GetUsersHandler lists users. With ?deleted=true it lists only deleted users.
 func (ah *AuthHandler) GetUsersHandler(w http.ResponseWriter, r *http.Request) {
-	users, err := ah.service.GetUsersService(r.Context())
+	deleted := false
+	if value := r.URL.Query().Get("deleted"); value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			responses.ErrorJSONResponse(errors.New("deleted must be true or false"), http.StatusBadRequest, w, nil)
+			return
+		}
+		deleted = parsed
+	}
+	var users []dm_svc_db.User
+	var err error
+	if deleted {
+		users, err = ah.service.GetDeletedUsersService(r.Context())
+	} else {
+		users, err = ah.service.GetUsersService(r.Context())
+	}
 	if err != nil {
 		ah.logger.Error("Failed to get users", "error", err)
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return
 	}
 
-	// Map to a response type so DB-only fields (password_hash) never reach clients.
-	type userResponse struct {
-		ID          string    `json:"id"`
-		UserName    string    `json:"user_name"`
-		FirstName   string    `json:"first_name"`
-		LastName    string    `json:"last_name"`
-		PhoneNumber string    `json:"phone_number"`
-		RoleID      int32     `json:"role_id"`
-		Status      string    `json:"status"`
-		CreatedAt   time.Time `json:"created_at"`
-		UpdatedAt   time.Time `json:"updated_at"`
-	}
 	out := make([]userResponse, 0, len(users))
 	for _, u := range users {
-		out = append(out, userResponse{
-			ID:          u.ID.String(),
-			UserName:    u.UserName,
-			FirstName:   u.FirstName,
-			LastName:    u.LastName,
-			PhoneNumber: u.PhoneNumber,
-			RoleID:      u.RoleID,
-			Status:      string(u.Status),
-			CreatedAt:   u.CreatedAt,
-			UpdatedAt:   u.UpdatedAt,
-		})
+		out = append(out, toUserResponse(u))
 	}
 
 	responses.SuccessJSONResponse("Users retrieved successfully", out, http.StatusOK, w)
+}
+
+// RestoreUserHandler undoes a soft delete: POST /admin/user/{id}/restore.
+func (ah *AuthHandler) RestoreUserHandler(w http.ResponseWriter, r *http.Request) {
+	user, err := ah.service.RestoreUserService(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "id"))
+	if err != nil {
+		responses.ErrorJSONResponse(err, userErrorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("user restored", toUserResponse(user), http.StatusOK, w)
 }
 
 func (ah *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Request) {

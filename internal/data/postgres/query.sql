@@ -142,6 +142,13 @@ UPDATE driver
 SET status = 'inactive'
 WHERE id = $1;
 
+-- name: RestoreDriver :one
+-- Undoes DeleteDriver. Only an inactive driver can be restored.
+UPDATE driver
+SET status = 'active', updated_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status = 'inactive'
+RETURNING *;
+
 -- Locking the driver stops new trips and ledger entries from being added
 -- until the transaction ends.
 -- name: LockDriver :one
@@ -572,9 +579,27 @@ WHERE id = $1
 RETURNING *;
 
 -- name: DeleteUser :exec
+-- Soft delete. The old status is kept so RestoreUser can put it back.
 UPDATE users
-SET status = 'deleted'
-WHERE id = $1;
+SET status_before_delete = status,
+    status = 'deleted',
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status <> 'deleted';
+
+-- name: GetDeletedUsers :many
+SELECT *
+FROM users
+WHERE status = 'deleted';
+
+-- name: RestoreUser :one
+-- Puts back the status the user had before being deleted. Users deleted before
+-- that was recorded come back as uninitialized, so an admin must reset them.
+UPDATE users
+SET status = COALESCE(status_before_delete, 'uninitialized'),
+    status_before_delete = NULL,
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status = 'deleted'
+RETURNING *;
 
 -- -- name: UpdateTrip :one
 -- UPDATE trip

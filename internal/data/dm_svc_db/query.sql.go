@@ -544,7 +544,7 @@ func (q *Queries) CreateTripExpense(ctx context.Context, arg CreateTripExpensePa
 const createUser = `-- name: CreateUser :one
 INSERT INTO users(first_name, last_name, phone_number, password_hash, role_id, user_name)
 VALUES($1, $2, $3, $4, $5, $6)
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 `
 
 type CreateUserParams struct {
@@ -579,6 +579,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }
@@ -674,10 +675,13 @@ func (q *Queries) DeleteTrip(ctx context.Context, id int32) error {
 
 const deleteUser = `-- name: DeleteUser :exec
 UPDATE users
-SET status = 'deleted'
-WHERE id = $1
+SET status_before_delete = status,
+    status = 'deleted',
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status <> 'deleted'
 `
 
+// Soft delete. The old status is kept so RestoreUser can put it back.
 func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteUser, id)
 	return err
@@ -816,6 +820,46 @@ func (q *Queries) GetDashboardCounts(ctx context.Context) (GetDashboardCountsRow
 		&i.ActiveTripsCount,
 	)
 	return i, err
+}
+
+const getDeletedUsers = `-- name: GetDeletedUsers :many
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
+FROM users
+WHERE status = 'deleted'
+`
+
+func (q *Queries) GetDeletedUsers(ctx context.Context) ([]User, error) {
+	rows, err := q.db.Query(ctx, getDeletedUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []User
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.FirstName,
+			&i.LastName,
+			&i.PasswordHash,
+			&i.PhoneNumber,
+			&i.RoleID,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.UserName,
+			&i.Email,
+			&i.TokenVersion,
+			&i.StatusBeforeDelete,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getDriverByID = `-- name: GetDriverByID :one
@@ -1422,7 +1466,7 @@ func (q *Queries) GetTripsByDriver(ctx context.Context, driverID int32) ([]Trip,
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 FROM users
 WHERE id = $1
 `
@@ -1443,12 +1487,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }
 
 const getUserByPhoneNumber = `-- name: GetUserByPhoneNumber :one
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 FROM users
 WHERE phone_number = $1
 `
@@ -1469,12 +1514,13 @@ func (q *Queries) GetUserByPhoneNumber(ctx context.Context, phoneNumber string) 
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }
 
 const getUserByUserName = `-- name: GetUserByUserName :one
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 FROM users
 WHERE user_name = $1
 `
@@ -1495,12 +1541,13 @@ func (q *Queries) GetUserByUserName(ctx context.Context, userName string) (User,
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }
 
 const getUsers = `-- name: GetUsers :many
-SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+SELECT id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 FROM users
 WHERE status <> 'deleted'
 `
@@ -1527,6 +1574,7 @@ func (q *Queries) GetUsers(ctx context.Context) ([]User, error) {
 			&i.UserName,
 			&i.Email,
 			&i.TokenVersion,
+			&i.StatusBeforeDelete,
 		); err != nil {
 			return nil, err
 		}
@@ -2036,6 +2084,63 @@ type ReleaseDriverFromOtherCarsParams struct {
 func (q *Queries) ReleaseDriverFromOtherCars(ctx context.Context, arg ReleaseDriverFromOtherCarsParams) error {
 	_, err := q.db.Exec(ctx, releaseDriverFromOtherCars, arg.DriverID, arg.CarID)
 	return err
+}
+
+const restoreDriver = `-- name: RestoreDriver :one
+UPDATE driver
+SET status = 'active', updated_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status = 'inactive'
+RETURNING id, first_name, last_name, phone_number, license_number, status, created_at, updated_at, profile_picture_url
+`
+
+// Undoes DeleteDriver. Only an inactive driver can be restored.
+func (q *Queries) RestoreDriver(ctx context.Context, id int32) (Driver, error) {
+	row := q.db.QueryRow(ctx, restoreDriver, id)
+	var i Driver
+	err := row.Scan(
+		&i.ID,
+		&i.FirstName,
+		&i.LastName,
+		&i.PhoneNumber,
+		&i.LicenseNumber,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProfilePictureUrl,
+	)
+	return i, err
+}
+
+const restoreUser = `-- name: RestoreUser :one
+UPDATE users
+SET status = COALESCE(status_before_delete, 'uninitialized'),
+    status_before_delete = NULL,
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND status = 'deleted'
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
+`
+
+// Puts back the status the user had before being deleted. Users deleted before
+// that was recorded come back as uninitialized, so an admin must reset them.
+func (q *Queries) RestoreUser(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, restoreUser, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.FirstName,
+		&i.LastName,
+		&i.PasswordHash,
+		&i.PhoneNumber,
+		&i.RoleID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.UserName,
+		&i.Email,
+		&i.TokenVersion,
+		&i.StatusBeforeDelete,
+	)
+	return i, err
 }
 
 const updateCar = `-- name: UpdateCar :one
@@ -2733,7 +2838,7 @@ SET
   role_id       = $5,
   updated_at    = CURRENT_TIMESTAMP
 WHERE id = $1
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 `
 
 type UpdateUserParams struct {
@@ -2766,6 +2871,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }
@@ -2798,7 +2904,7 @@ SET
     last_name = COALESCE($3, last_name)
 WHERE
     id = $1
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 `
 
 type UpdateUserProfileParams struct {
@@ -2823,6 +2929,7 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }
@@ -2831,7 +2938,7 @@ const updateUserStatus = `-- name: UpdateUserStatus :one
 UPDATE users
 SET status = 'active'
 WHERE id = $1
-RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version
+RETURNING id, first_name, last_name, password_hash, phone_number, role_id, status, created_at, updated_at, user_name, email, token_version, status_before_delete
 `
 
 func (q *Queries) UpdateUserStatus(ctx context.Context, id uuid.UUID) (User, error) {
@@ -2850,6 +2957,7 @@ func (q *Queries) UpdateUserStatus(ctx context.Context, id uuid.UUID) (User, err
 		&i.UserName,
 		&i.Email,
 		&i.TokenVersion,
+		&i.StatusBeforeDelete,
 	)
 	return i, err
 }

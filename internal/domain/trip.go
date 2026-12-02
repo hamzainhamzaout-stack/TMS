@@ -85,14 +85,6 @@ type TripProfitability struct {
 	NetProfit     float64 `json:"net_profit"`
 }
 
-type DriverPayment struct {
-	DriverID     int     `json:"driver_id"`
-	Amount       float64 `json:"amount"`
-	Method       string  `json:"method"`
-	ReceiverName string  `json:"receiver_name"`
-	Notes        string  `json:"notes"`
-}
-
 type TripOverhead struct {
 	TripID       int     `json:"trip_id"`
 	Amount       float64 `json:"amount"`

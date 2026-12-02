@@ -122,6 +122,7 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Get("/list", di.AuthHandler.GetUsersHandler)
 			r.Patch("/{id}", di.AuthHandler.UpdateUserHandler)
 			r.Delete("/{id}", di.AuthHandler.DeleteUserHandler)
+			r.Post("/{id}/restore", di.AuthHandler.RestoreUserHandler)
 			r.Post("/reset-password", di.AuthHandler.AdminResetPasswordHandler)
 		})
 		adminRoute.Route("/role", func(r chi.Router) {
@@ -144,6 +145,7 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Patch("/{id}", di.DriverHandler.UpdateDriver)
 			r.Post("/{id}/picture", di.DriverHandler.UploadDriverPicture)
 			r.Delete("/{id}", di.DriverHandler.DeleteDriver)
+			r.Post("/{id}/restore", di.DriverHandler.RestoreDriver)
 			r.Post("/{id}/payroll", di.DriverHandler.AddPayroll)
 			r.Get("/{id}/payroll", di.DriverHandler.GetDriverLedger)
 			r.Group(func(r chi.Router) {
@@ -202,12 +204,10 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 	router.Route("/finance", func(financeRoute chi.Router) {
 		financeRoute.Use(auth.AuthMiddleware)
 		financeRoute.Route("/trip", func(r chi.Router) {
-			r.Get("/", di.DriverHandler.ListTrips)
-			r.Get("/{id}", di.DriverHandler.TripDetail)
+			// Trips are listed and read at /admin/trip; this adds a trip expense.
 			r.Post("/{id}", di.DriverHandler.CreateTripExpenseHandler)
 		})
 		financeRoute.Patch("/trip-expense/{id}", di.DriverHandler.UpdateTripExpense)
-		financeRoute.Post("/driver-pay", di.DriverHandler.RegisterDriverPayment)
 		financeRoute.Post("/trip-overhead", di.DriverHandler.RegisterTripOverhead)
 		financeRoute.Post("/trip-return", di.DriverHandler.RegisterReturnPayment)
 		financeRoute.Route("/fuel", func(r chi.Router) {
@@ -217,12 +217,6 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Delete("/{id}", di.DriverHandler.DeleteFuelLog)
 		})
 		financeRoute.Get("/costs", di.DriverHandler.ListCosts)
-	})
-
-	router.Route("/user", func(userRoute chi.Router) {
-		userRoute.Route("/password", func(r chi.Router) {
-			r.Post("/", di.AuthHandler.ResetPasswordHandler)
-		})
 	})
 
 	return router

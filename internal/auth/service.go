@@ -81,7 +81,7 @@ func (as *AuthService) Login(ctx context.Context, userName, plainTextPassword st
 			return "", "", "", err
 		}
 
-	case "inactive":
+	case dm_svc_db.UserStateUnactive: // the database value is "unactive", not "inactive"
 		return "", "", "", fmt.Errorf("%w: user is inactive", ErrUserNotActive)
 
 	case "deleted":
@@ -436,6 +436,29 @@ func (s *AuthService) DeleteRoleService(ctx context.Context, roleID int32) error
 
 func (s *AuthService) GetUsersService(ctx context.Context) ([]dm_svc_db.User, error) {
 	return s.queries.GetUsers(ctx)
+}
+
+// GetDeletedUsersService lists soft-deleted users, so they can be restored.
+func (s *AuthService) GetDeletedUsersService(ctx context.Context) ([]dm_svc_db.User, error) {
+	return s.queries.GetDeletedUsers(ctx)
+}
+
+// RestoreUserService undoes a soft delete, with the same role rules as delete:
+// a manager cannot restore an admin.
+func (s *AuthService) RestoreUserService(ctx context.Context, actor Actor, userID string) (dm_svc_db.User, error) {
+	s.logger.Info("RestoreUserService service started")
+	userUUID, err := s.checkTarget(ctx, actor, userID)
+	if err != nil {
+		return dm_svc_db.User{}, err
+	}
+	user, err := s.queries.RestoreUser(ctx, userUUID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.User{}, ErrUserNotDeleted
+	}
+	if err != nil {
+		return dm_svc_db.User{}, fmt.Errorf("failed to restore user: %w", err)
+	}
+	return user, nil
 }
 
 func (as *AuthService) UpdateUserProfile(ctx context.Context, userID string, req domain.UpdateUserRequest) (*dm_svc_db.User, error) {

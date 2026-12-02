@@ -75,6 +75,11 @@ func (h *DriverHandler) UpdateDriver(w http.ResponseWriter, r *http.Request) {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
+	// Status used to be accepted here and silently ignored.
+	if req.Status != "" {
+		responses.ErrorJSONResponse(errors.New("status cannot be changed here: use DELETE /admin/driver/{id} to deactivate or POST /admin/driver/{id}/restore to restore"), http.StatusBadRequest, w, nil)
+		return
+	}
 
 	id, err := strconv.Atoi(chi.URLParam(r, "id"))
 	if err != nil {
@@ -1100,6 +1105,7 @@ func errorStatus(err error) int {
 		errors.Is(err, ErrDriverBusy),
 		errors.Is(err, ErrCarBusy),
 		errors.Is(err, ErrDriverHasCar),
+		errors.Is(err, ErrDriverNotDeleted),
 		errors.Is(err, ErrTripReferenceTaken):
 		return http.StatusConflict
 	default:
@@ -1133,28 +1139,6 @@ func (h *DriverHandler) GetTripProfitability(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	responses.SuccessJSONResponse("trip profitability retrieved successfully", profitability, http.StatusOK, w)
-}
-
-func (h *DriverHandler) RegisterDriverPayment(w http.ResponseWriter, r *http.Request) {
-	h.logger.Info("Registering driver payment")
-
-	userID, ok := auth.GetUserIDFromContext(r.Context())
-	if !ok {
-		responses.ErrorJSONResponse(fmt.Errorf("unauthorized action"), http.StatusUnauthorized, w, nil)
-		return
-	}
-
-	var req domain.DriverPayment
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
-		return
-	}
-	payment, err := h.service.RegisterDriverPaymentService(r.Context(), req, userID)
-	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
-		return
-	}
-	responses.SuccessJSONResponse("driver payment created successfully", payment, http.StatusOK, w)
 }
 
 func (h *DriverHandler) RegisterTripOverhead(w http.ResponseWriter, r *http.Request) {
@@ -1563,4 +1547,19 @@ func (h *DriverHandler) ListCosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	responses.SuccessJSONResponse("costs retrieved successfully", costs, http.StatusOK, w)
+}
+
+// RestoreDriver undoes a soft delete: POST /admin/driver/{id}/restore.
+func (h *DriverHandler) RestoreDriver(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid driver id"), http.StatusBadRequest, w, nil)
+		return
+	}
+	driver, err := h.service.RestoreDriver(r.Context(), id)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	responses.SuccessJSONResponse("driver restored", driver, http.StatusOK, w)
 }

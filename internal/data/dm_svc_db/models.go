@@ -589,16 +589,17 @@ type TripExpense struct {
 }
 
 type User struct {
-	ID           uuid.UUID `json:"id"`
-	FirstName    string    `json:"first_name"`
-	LastName     string    `json:"last_name"`
-	PasswordHash []byte    `json:"password_hash"`
-	PhoneNumber  string    `json:"phone_number"`
-	RoleID       int32     `json:"role_id"`
-	Status       UserState `json:"status"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	UserName     string    `json:"user_name"`
-	Email        *string   `json:"email"`
-	TokenVersion int32     `json:"token_version"`
+	ID                 uuid.UUID     `json:"id"`
+	FirstName          string        `json:"first_name"`
+	LastName           string        `json:"last_name"`
+	PasswordHash       []byte        `json:"password_hash"`
+	PhoneNumber        string        `json:"phone_number"`
+	RoleID             int32         `json:"role_id"`
+	Status             UserState     `json:"status"`
+	CreatedAt          time.Time     `json:"created_at"`
+	UpdatedAt          time.Time     `json:"updated_at"`
+	UserName           string        `json:"user_name"`
+	Email              *string       `json:"email"`
+	TokenVersion       int32         `json:"token_version"`
+	StatusBeforeDelete NullUserState `json:"status_before_delete"`
 }

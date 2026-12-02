@@ -16,11 +16,12 @@ const (
 )
 
 var (
-	ErrAdminOnly     = errors.New("only an admin can manage admins")
-	ErrOwnRole       = errors.New("you cannot change your own role")
-	ErrInvalidRole   = errors.New("role does not exist")
-	ErrUserNotFound  = errors.New("user not found")
-	ErrInvalidUserID = errors.New("invalid user id")
+	ErrAdminOnly      = errors.New("only an admin can manage admins")
+	ErrOwnRole        = errors.New("you cannot change your own role")
+	ErrInvalidRole    = errors.New("role does not exist")
+	ErrUserNotFound   = errors.New("user not found")
+	ErrInvalidUserID  = errors.New("invalid user id")
+	ErrUserNotDeleted = errors.New("this user is not deleted")
 )
 
 // Actor is the logged-in user making the request.
