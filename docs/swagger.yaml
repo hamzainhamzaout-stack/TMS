@@ -476,6 +476,38 @@ paths:
         "500":
           $ref: "#/responses/InternalError"
 
+  /user/password:
+    post:
+      tags: ["Account"]
+      summary: "Set a new password using the reset cookie (first login / after admin reset)"
+      description: "Public endpoint. Reads the `passwordResetToken` cookie set by `POST /login` (valid 15 min), sets the new password and clears the cookie. Mobile clients send `Cookie: passwordResetToken=<reset_token>`. After success, log in again with the new password."
+      consumes:
+        - "application/json"
+      produces:
+        - "application/json"
+      parameters:
+        - in: "body"
+          name: "body"
+          description: "Password reset data"
+          required: true
+          schema:
+            $ref: "#/definitions/PasswordResetBody"
+      responses:
+        "200":
+          description: "Password reset successful"
+          schema:
+            $ref: "#/definitions/SuccessResponse"
+        "400":
+          description: "Missing reset cookie or invalid body"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "403":
+          description: "The account was deleted or deactivated"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
   /admin/user:
     post:
       tags: ["Admin - Users"]
@@ -2383,6 +2415,56 @@ paths:
           schema:
             $ref: "#/definitions/ErrorResponse"
 
+  /finance/trip/{id}/expenses:
+    get:
+      tags: ["Finance"]
+      summary: "List a trip's expense entries with their total, optionally for one expense type"
+      description: "Newest first. With `expense_id` (e.g. Food), only entries of that type are listed and totalled. Receipts only: fuel and trip cash are not included."
+      security:
+        - CookieAuth: []
+      produces:
+        - "application/json"
+      parameters:
+        - {name: "id", in: "path", required: true, type: "integer", format: "int32"}
+        - {name: "expense_id", in: "query", required: false, type: "integer", format: "int32", description: "Expense type id from `/admin/expense-type`"}
+      responses:
+        "200":
+          description: "Expense entries and their total"
+          schema:
+            allOf:
+              - $ref: "#/definitions/SuccessResponse"
+              - type: "object"
+                properties:
+                  data:
+                    type: "object"
+                    properties:
+                      expense_id: {type: "integer", x-nullable: true, description: "The filter sent, or null"}
+                      count: {type: "integer"}
+                      total: {type: "number", format: "double"}
+                      expenses:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            id: {type: "integer", description: "Expense entry id"}
+                            trip_id: {type: "integer"}
+                            expense_id: {type: "integer"}
+                            expense_name: {type: "string"}
+                            cost: {type: "number", format: "double"}
+                            receipt_url: {type: "string", x-nullable: true}
+                            remark: {type: "string", x-nullable: true}
+                            transaction_date: {type: "string", format: "date", x-nullable: true}
+        "400":
+          $ref: "#/responses/BadRequest"
+        "401":
+          $ref: "#/responses/Unauthorized"
+        "404":
+          description: "Trip not found"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        "500":
+          $ref: "#/responses/InternalError"
+
   /finance/trip-expense/{id}:
     patch:
       tags: ["Finance"]
@@ -3423,6 +3505,20 @@ definitions:
         type: "array"
         items:
           $ref: "#/definitions/TripDetailExpense"
+      expenses_total:
+        type: "number"
+        format: "double"
+        description: "Sum of `expenses[].cost` (receipts only; fuel and trip cash are not included)."
+      expense_totals:
+        type: "array"
+        description: "Receipts totalled per expense type, sorted by name."
+        items:
+          type: "object"
+          properties:
+            expense_id: {type: "integer"}
+            expense_name: {type: "string", example: "Food"}
+            count: {type: "integer", description: "Number of entries of this type"}
+            total: {type: "number", format: "double"}
       incomes:
         type: "array"
         items:

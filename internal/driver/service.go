@@ -669,6 +669,22 @@ func (s *DriverService) GetTripDetailService(ctx context.Context, tripID int32) 
 	return s.queries.GetTripDetail(ctx, tripID)
 }
 
+// ListTripExpenses returns a trip's expense entries, only those of one expense
+// type when expenseID is not 0.
+func (s *DriverService) ListTripExpenses(ctx context.Context, tripID, expenseID int32) ([]dm_svc_db.ListTripExpensesRow, error) {
+	exists, err := s.queries.TripExists(ctx, tripID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check trip: %w", err)
+	}
+	if !exists {
+		return nil, ErrTripNotFound
+	}
+	return s.queries.ListTripExpenses(ctx, dm_svc_db.ListTripExpensesParams{
+		TripID:    tripID,
+		ExpenseID: expenseID,
+	})
+}
+
 func (s *DriverService) UploadReceiptService(ctx context.Context, tripID int32, receiptURL string) error {
 	// TODO: Implement image upload to a cloud storage provider like Cloudinary or S3.
 	// The `receiptURL` parameter will be the URL returned by the storage provider.

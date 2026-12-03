@@ -348,6 +348,18 @@ SELECT
     WHERE te.trip_id = t.id),
     '[]'::json
   ) AS expenses,
+  -- Receipts only (trip_expenses); fuel and trip cash are not included.
+  (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
+  COALESCE(
+    (SELECT json_agg(x ORDER BY x.expense_name) FROM (
+       SELECT te.expenses_id AS expense_id, e.name AS expense_name,
+              COUNT(*) AS count, SUM(te.cost)::float8 AS total
+       FROM trip_expenses te
+       JOIN expenses e ON e.id = te.expenses_id
+       WHERE te.trip_id = t.id
+       GROUP BY te.expenses_id, e.name) x),
+    '[]'::json
+  ) AS expense_totals,
   COALESCE(
     (SELECT json_agg(
       json_build_object(
@@ -391,6 +403,19 @@ SET
 WHERE
     id = $1
 RETURNING *;
+
+-- name: TripExists :one
+SELECT EXISTS (SELECT 1 FROM trip WHERE id = $1);
+
+-- name: ListTripExpenses :many
+-- A trip's expense entries; expense_id 0 means every expense type.
+SELECT te.id, te.trip_id, te.expenses_id AS expense_id, e.name AS expense_name,
+       te.cost::float8 AS cost, te.receipt_url, te.remark, te.transaction_date
+FROM trip_expenses te
+JOIN expenses e ON e.id = te.expenses_id
+WHERE te.trip_id = sqlc.arg('trip_id')
+  AND (sqlc.arg('expense_id')::int = 0 OR te.expenses_id = sqlc.arg('expense_id')::int)
+ORDER BY te.transaction_date DESC NULLS LAST, te.id DESC;
 
 -- name: CreateTripExpense :one
 INSERT INTO trip_expenses(trip_id, expenses_id, cost, receipt_url, remark, transaction_date)

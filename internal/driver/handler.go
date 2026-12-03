@@ -625,6 +625,43 @@ func (h *DriverHandler) TripDetail(w http.ResponseWriter, r *http.Request) {
 
 }
 
+// ListTripExpenses: GET /finance/trip/{id}/expenses?expense_id=. Returns the
+// trip's expense entries and their total, for one expense type if given.
+func (h *DriverHandler) ListTripExpenses(w http.ResponseWriter, r *http.Request) {
+	tripID, err := parseIDParam(r, "id")
+	if err != nil {
+		responses.ErrorJSONResponse(errors.New("invalid trip id"), http.StatusBadRequest, w, nil)
+		return
+	}
+	expenseID, err := optionalInt(r, "expense_id")
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+	filter := int32(0)
+	if expenseID != nil {
+		filter = *expenseID
+	}
+	expenses, err := h.service.ListTripExpenses(r.Context(), tripID, filter)
+	if err != nil {
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
+		return
+	}
+	total := 0.0
+	for _, e := range expenses {
+		total += e.Cost
+	}
+	if expenses == nil {
+		expenses = []dm_svc_db.ListTripExpensesRow{}
+	}
+	responses.SuccessJSONResponse("trip expenses retrieved successfully", map[string]any{
+		"expense_id": expenseID,
+		"count":      len(expenses),
+		"total":      total,
+		"expenses":   expenses,
+	}, http.StatusOK, w)
+}
+
 // func (h *DriverHandler) CreateTripExpenses(w http.ResponseWriter, r *http.Request) {
 // 	h.logger.Info("creating trips and expenses")
 

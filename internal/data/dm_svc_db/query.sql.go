@@ -1203,6 +1203,18 @@ SELECT
     WHERE te.trip_id = t.id),
     '[]'::json
   ) AS expenses,
+  -- Receipts only (trip_expenses); fuel and trip cash are not included.
+  (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
+  COALESCE(
+    (SELECT json_agg(x ORDER BY x.expense_name) FROM (
+       SELECT te.expenses_id AS expense_id, e.name AS expense_name,
+              COUNT(*) AS count, SUM(te.cost)::float8 AS total
+       FROM trip_expenses te
+       JOIN expenses e ON e.id = te.expenses_id
+       WHERE te.trip_id = t.id
+       GROUP BY te.expenses_id, e.name) x),
+    '[]'::json
+  ) AS expense_totals,
   COALESCE(
     (SELECT json_agg(
       json_build_object(
@@ -1259,6 +1271,8 @@ type GetTripDetailRow struct {
 	DriverFirstName   string              `json:"driver_first_name"`
 	DriverLastName    string              `json:"driver_last_name"`
 	Expenses          interface{}         `json:"expenses"`
+	ExpensesTotal     float64             `json:"expenses_total"`
+	ExpenseTotals     interface{}         `json:"expense_totals"`
 	Incomes           interface{}         `json:"incomes"`
 }
 
@@ -1294,6 +1308,8 @@ func (q *Queries) GetTripDetail(ctx context.Context, id int32) (GetTripDetailRow
 		&i.DriverFirstName,
 		&i.DriverLastName,
 		&i.Expenses,
+		&i.ExpensesTotal,
+		&i.ExpenseTotals,
 		&i.Incomes,
 	)
 	return i, err
@@ -1955,6 +1971,62 @@ func (q *Queries) ListMaintenanceJobs(ctx context.Context, carID *int32) ([]List
 	return items, nil
 }
 
+const listTripExpenses = `-- name: ListTripExpenses :many
+SELECT te.id, te.trip_id, te.expenses_id AS expense_id, e.name AS expense_name,
+       te.cost::float8 AS cost, te.receipt_url, te.remark, te.transaction_date
+FROM trip_expenses te
+JOIN expenses e ON e.id = te.expenses_id
+WHERE te.trip_id = $1
+  AND ($2::int = 0 OR te.expenses_id = $2::int)
+ORDER BY te.transaction_date DESC NULLS LAST, te.id DESC
+`
+
+type ListTripExpensesParams struct {
+	TripID    int32 `json:"trip_id"`
+	ExpenseID int32 `json:"expense_id"`
+}
+
+type ListTripExpensesRow struct {
+	ID              int32       `json:"id"`
+	TripID          int32       `json:"trip_id"`
+	ExpenseID       int32       `json:"expense_id"`
+	ExpenseName     string      `json:"expense_name"`
+	Cost            float64     `json:"cost"`
+	ReceiptUrl      *string     `json:"receipt_url"`
+	Remark          *string     `json:"remark"`
+	TransactionDate pgtype.Date `json:"transaction_date"`
+}
+
+// A trip's expense entries; expense_id 0 means every expense type.
+func (q *Queries) ListTripExpenses(ctx context.Context, arg ListTripExpensesParams) ([]ListTripExpensesRow, error) {
+	rows, err := q.db.Query(ctx, listTripExpenses, arg.TripID, arg.ExpenseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTripExpensesRow
+	for rows.Next() {
+		var i ListTripExpensesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.ExpenseID,
+			&i.ExpenseName,
+			&i.Cost,
+			&i.ReceiptUrl,
+			&i.Remark,
+			&i.TransactionDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCar = `-- name: LockCar :one
 SELECT status FROM cars
 WHERE id = $1
@@ -2141,6 +2213,17 @@ func (q *Queries) RestoreUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.StatusBeforeDelete,
 	)
 	return i, err
+}
+
+const tripExists = `-- name: TripExists :one
+SELECT EXISTS (SELECT 1 FROM trip WHERE id = $1)
+`
+
+func (q *Queries) TripExists(ctx context.Context, id int32) (bool, error) {
+	row := q.db.QueryRow(ctx, tripExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updateCar = `-- name: UpdateCar :one
