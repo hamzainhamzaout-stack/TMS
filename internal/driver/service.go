@@ -1206,12 +1206,7 @@ func (s *DriverService) GetFinancialSummaryService(ctx context.Context) (domain.
 		return domain.FinancialSummary{}, err
 	}
 
-	tripOverheads, err := toFloat64(summary.TripOverheads)
-	if err != nil {
-		return domain.FinancialSummary{}, err
-	}
-
-	totalExpenses := maintenanceCost + driverPayroll + tripOverheads + summary.FuelCost + summary.TripExpenses
+	totalExpenses := maintenanceCost + driverPayroll + summary.FuelCost + summary.TripExpenses
 	netProfit := totalRevenue - totalExpenses
 	profitMargin := 0.0
 	if totalRevenue > 0 {
@@ -1223,7 +1218,6 @@ func (s *DriverService) GetFinancialSummaryService(ctx context.Context) (domain.
 		Expenses: domain.ExpenseSummary{
 			Maintenance:   maintenanceCost,
 			DriverPayroll: driverPayroll,
-			TripOverheads: tripOverheads,
 			Fuel:          summary.FuelCost,
 			TripExpenses:  summary.TripExpenses,
 		},
@@ -1249,27 +1243,6 @@ func (s *DriverService) GetTripProfitabilityService(ctx context.Context, tripID 
 		TotalExpenses: totalExpenses,
 		NetProfit:     netProfit,
 	}, nil
-}
-
-func (s *DriverService) RegisterTripOverheadService(ctx context.Context, overhead domain.TripOverhead, userID string) (dm_svc_db.Transaction, error) {
-	userUUID, _ := uuid.Parse(userID)
-	tripID := int32(overhead.TripID)
-	txRecord, err := s.queries.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
-		TripID:        &tripID,
-		Amount:        overhead.Amount,
-		Category:      dm_svc_db.TransactionCategory("EXPENSE_TRIP"),
-		PaymentMethod: overhead.Method,
-		HandledBy: pgtype.UUID{
-			Bytes: userUUID,
-			Valid: true,
-		},
-		HandlerName: &overhead.ReceiverName,
-		Notes:       &overhead.Notes,
-	})
-	if err != nil {
-		return dm_svc_db.Transaction{}, err
-	}
-	return txRecord, nil
 }
 
 func (s *DriverService) RegisterReturnPaymentService(ctx context.Context, req domain.ReturnPayment, userID string) (dm_svc_db.Trip, error) {

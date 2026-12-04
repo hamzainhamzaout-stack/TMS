@@ -75,7 +75,6 @@ type FinancialSummary struct {
 type ExpenseSummary struct {
 	Maintenance   float64 `json:"maintenance"`
 	DriverPayroll float64 `json:"driver_payroll"`
-	TripOverheads float64 `json:"trip_overheads"`
 	Fuel          float64 `json:"fuel"`
 	TripExpenses  float64 `json:"trip_expenses"`
 }
@@ -85,14 +84,6 @@ type TripProfitability struct {
 	TotalRevenue  float64 `json:"total_revenue"`
 	TotalExpenses float64 `json:"total_expenses"`
 	NetProfit     float64 `json:"net_profit"`
-}
-
-type TripOverhead struct {
-	TripID       int     `json:"trip_id"`
-	Amount       float64 `json:"amount"`
-	Method       string  `json:"method"`
-	ReceiverName string  `json:"receiver_name"`
-	Notes        string  `json:"notes"`
 }
 
 type ReturnPayment struct {

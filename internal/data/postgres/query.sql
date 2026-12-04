@@ -539,11 +539,10 @@ WHERE id = $1 AND status = 'maintenance';
 -- name: GetFinancialSummary :one
 -- TODO: maintenance_cost should be calculated from the maintenance_logs table.
 -- Fuel counts every fuel log, also fill-ups not tied to a trip. Driver allowance
--- and returned money are not costs. trip_overheads is what /finance/trip-overhead records.
+-- and returned money are not costs.
 SELECT
     COALESCE(SUM(CASE WHEN category = 'INCOME_DEPOSIT' OR category = 'INCOME_FINAL' THEN amount ELSE 0 END), 0) AS total_revenue,
     COALESCE(SUM(CASE WHEN category = 'EXPENSE_MAINTENANCE' THEN amount ELSE 0 END), 0) AS maintenance_cost,
-    COALESCE(SUM(CASE WHEN category = 'EXPENSE_TRIP' THEN amount ELSE 0 END), 0) AS trip_overheads,
     COALESCE(SUM(CASE WHEN category = 'EXPENSE_DRIVER_PAYROLL' THEN amount ELSE 0 END), 0) AS driver_payroll,
     (SELECT COALESCE(SUM(amount), 0) FROM fuel_logs)::float8 AS fuel_cost,
     (SELECT COALESCE(SUM(cost), 0) FROM trip_expenses)::float8 AS trip_expenses
@@ -776,14 +775,6 @@ SELECT * FROM (
     JOIN expenses e ON e.id = te.expenses_id
     -- LEFT JOIN only so sqlc types trip_id/driver_id as nullable; every expense has a trip.
     LEFT JOIN trip t ON t.id = te.trip_id
-
-    UNION ALL
-    SELECT
-        'trip', 'trip_transaction', tx.id, COALESCE(tx.transaction_date, tx.created_at), tx.amount,
-        tx.trip_id, t.driver_id, t.car_id, tx.category::text, tx.notes, NULL::text
-    FROM transactions tx
-    JOIN trip t ON t.id = tx.trip_id
-    WHERE tx.category IN ('EXPENSE_TRIP', 'EXPENSE_OVERHEAD')
 
     UNION ALL
     SELECT

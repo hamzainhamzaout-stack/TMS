@@ -1187,29 +1187,6 @@ func (h *DriverHandler) GetTripProfitability(w http.ResponseWriter, r *http.Requ
 	responses.SuccessJSONResponse("trip profitability retrieved successfully", profitability, http.StatusOK, w)
 }
 
-func (h *DriverHandler) RegisterTripOverhead(w http.ResponseWriter, r *http.Request) {
-	h.logger.Info("Registering trip overhead")
-	h.logger.Debug("Registering trip overhead")
-
-	userID, ok := auth.GetUserIDFromContext(r.Context())
-	if !ok {
-		responses.ErrorJSONResponse(fmt.Errorf("unauthorized action"), http.StatusUnauthorized, w, nil)
-		return
-	}
-
-	var req domain.TripOverhead
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
-		return
-	}
-	overhead, err := h.service.RegisterTripOverheadService(r.Context(), req, userID)
-	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
-		return
-	}
-	responses.SuccessJSONResponse("trip overhead created successfully", overhead, http.StatusOK, w)
-}
-
 func (h *DriverHandler) RegisterReturnPayment(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("Registering return payment")
 
