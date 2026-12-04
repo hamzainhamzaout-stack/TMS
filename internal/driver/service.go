@@ -560,38 +560,13 @@ func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTri
 	// 	}
 	// }
 
-	tripID := tripReturning.ID
-	notes := "Initial trip cost"
-
-	var handlerName string
-	userProfile, err := s.queries.UserProfile(ctx, trip.ApprovedBy)
-	if err != nil {
-		s.logger.Error("failed to get user profile for handler name", "error", err)
-	} else {
-		handlerName = userProfile.FirstName + " " + userProfile.LastName
-	}
-
-	_, err = s.queries.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
-		TripID:        &tripID,
-		Amount:        trip.TotalCost,
-		Category:      dm_svc_db.TransactionCategoryEXPENSETRIP,
-		PaymentMethod: "system",
-		HandledBy: pgtype.UUID{
-			Bytes: tripReturning.ApprovedBy,
-			Valid: true,
-		},
-		HandlerName: &handlerName,
-		Notes:       &notes,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("failed to create transaction for trip cost: %w", err)
-	}
-
+	// The driver allowance is saved on the trip only: it is not a cost, so no
+	// expense transaction is made for it.
 	s.logger.Info("Successfully created", "trip", tripReturning)
 	return tripReturning.ID, nil
 }
 
-func (s *DriverService) ListTrips(ctx context.Context) ([]dm_svc_db.Trip, error) {
+func (s *DriverService) ListTrips(ctx context.Context) ([]dm_svc_db.GetTripsRow, error) {
 	s.logger.Info("Listing trips")
 	return s.queries.GetTrips(ctx)
 }
@@ -1236,7 +1211,7 @@ func (s *DriverService) GetFinancialSummaryService(ctx context.Context) (domain.
 		return domain.FinancialSummary{}, err
 	}
 
-	totalExpenses := maintenanceCost + driverPayroll + tripOverheads
+	totalExpenses := maintenanceCost + driverPayroll + tripOverheads + summary.FuelCost + summary.TripExpenses
 	netProfit := totalRevenue - totalExpenses
 	profitMargin := 0.0
 	if totalRevenue > 0 {
@@ -1249,6 +1224,8 @@ func (s *DriverService) GetFinancialSummaryService(ctx context.Context) (domain.
 			Maintenance:   maintenanceCost,
 			DriverPayroll: driverPayroll,
 			TripOverheads: tripOverheads,
+			Fuel:          summary.FuelCost,
+			TripExpenses:  summary.TripExpenses,
 		},
 		NetProfit:    netProfit,
 		ProfitMargin: profitMargin,

@@ -552,7 +552,6 @@ type Transaction struct {
 type Trip struct {
 	ID                int32               `json:"id"`
 	DriverID          int32               `json:"driver_id"`
-	TotalCost         float64             `json:"total_cost"`
 	ReceiptUrl        *string             `json:"receipt_url"`
 	ApprovedBy        uuid.UUID           `json:"approved_by"`
 	Isactive          bool                `json:"isactive"`
@@ -575,6 +574,7 @@ type Trip struct {
 	SettlementDueDate pgtype.Date         `json:"settlement_due_date"`
 	Reference         *string             `json:"reference"`
 	CarID             *int32              `json:"car_id"`
+	DriverAllowance   float64             `json:"driver_allowance"`
 }
 
 type TripExpense struct {

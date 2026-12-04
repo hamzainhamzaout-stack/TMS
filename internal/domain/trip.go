@@ -6,14 +6,14 @@ import (
 
 type CreateTripParams struct {
 	DriverID int32 `json:"driver_id"`
-	// total cost indicates the total amount of money allocated by mahi
-	// for this specific trip
-	TotalCost  float64   `json:"total_cost"`
-	ApprovedBy uuid.UUID `json:"approved_by"`
-	ExpenseIDs []int32   `json:"expense_ids"`
-	ClientName string    `json:"client_name"`
-	TotalQuote float64   `json:"total_quote"`
-	PaidAmount float64   `json:"paid_amount"`
+	// Cash handed to the driver for this trip. Typed in; not part of any cost
+	// total. The trip's total cost is its fuel + trip expenses.
+	DriverAllowance float64   `json:"driver_allowance"`
+	ApprovedBy      uuid.UUID `json:"approved_by"`
+	ExpenseIDs      []int32   `json:"expense_ids"`
+	ClientName      string    `json:"client_name"`
+	TotalQuote      float64   `json:"total_quote"`
+	PaidAmount      float64   `json:"paid_amount"`
 }
 
 type TripExpense struct {
@@ -76,6 +76,8 @@ type ExpenseSummary struct {
 	Maintenance   float64 `json:"maintenance"`
 	DriverPayroll float64 `json:"driver_payroll"`
 	TripOverheads float64 `json:"trip_overheads"`
+	Fuel          float64 `json:"fuel"`
+	TripExpenses  float64 `json:"trip_expenses"`
 }
 
 type TripProfitability struct {

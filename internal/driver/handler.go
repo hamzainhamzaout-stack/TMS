@@ -384,7 +384,7 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		DriverID          int32         `json:"driver_id"`
-		TotalCost         float64       `json:"total_cost"`
+		DriverAllowance   float64       `json:"driver_allowance"`
 		Origin            string        `json:"origin"`
 		Destination       string        `json:"destination"`
 		DepartureTime     domain.MyTime `json:"departure_time"`
@@ -402,6 +402,10 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
 		return
 	}
+	if req.DriverAllowance < 0 {
+		responses.ErrorJSONResponse(errors.New("driver_allowance can't be negative"), http.StatusBadRequest, w, nil)
+		return
+	}
 	approvedBy, err := uuid.Parse(userID)
 	if err != nil {
 		responses.ErrorJSONResponse(errors.New("invalid user ID in token"), http.StatusInternalServerError, w, nil)
@@ -409,11 +413,11 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tripData := dm_svc_db.CreateTripParams{
-		DriverID:    req.DriverID,
-		TotalCost:   req.TotalCost,
-		ApprovedBy:  approvedBy,
-		Origin:      &req.Origin,
-		Destination: &req.Destination,
+		DriverID:        req.DriverID,
+		DriverAllowance: req.DriverAllowance,
+		ApprovedBy:      approvedBy,
+		Origin:          &req.Origin,
+		Destination:     &req.Destination,
 		DepartureTime: pgtype.Timestamp{
 			Time:  time.Time(req.DepartureTime),
 			Valid: true,
@@ -468,7 +472,7 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	// Pointers, so a field missing from the JSON stays nil and the saved value is kept.
 	var req struct {
 		DriverID          *int32         `json:"driver_id"`
-		TotalCost         *float64       `json:"total_cost"`
+		DriverAllowance   *float64       `json:"driver_allowance"`
 		Origin            *string        `json:"origin"`
 		Destination       *string        `json:"destination"`
 		DepartureTime     *domain.MyTime `json:"departure_time"`
@@ -484,6 +488,11 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
+
+	if req.DriverAllowance != nil && *req.DriverAllowance < 0 {
+		responses.ErrorJSONResponse(errors.New("driver_allowance can't be negative"), http.StatusBadRequest, w, nil)
 		return
 	}
 
@@ -505,22 +514,22 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 		Reference:         req.Reference,
 	}
 
-	// driver_id and total_cost are NOT NULL, so sqlc made them plain values that
+	// driver_id and driver_allowance are NOT NULL, so sqlc made them plain values that
 	// can't be nil. If one is missing, keep the trip's current value.
-	if req.DriverID == nil || req.TotalCost == nil {
+	if req.DriverID == nil || req.DriverAllowance == nil {
 		current, err := h.service.GetTripDetailService(r.Context(), int32(tripIDInt))
 		if err != nil {
 			responses.ErrorJSONResponse(errors.New("trip not found"), http.StatusNotFound, w, nil)
 			return
 		}
 		tripData.DriverID = current.DriverID
-		tripData.TotalCost = current.TotalCost
+		tripData.DriverAllowance = current.DriverAllowance
 	}
 	if req.DriverID != nil {
 		tripData.DriverID = *req.DriverID
 	}
-	if req.TotalCost != nil {
-		tripData.TotalCost = *req.TotalCost
+	if req.DriverAllowance != nil {
+		tripData.DriverAllowance = *req.DriverAllowance
 	}
 	if req.DepartureTime != nil {
 		tripData.DepartureTime = pgtype.Timestamp{Time: time.Time(*req.DepartureTime), Valid: true}

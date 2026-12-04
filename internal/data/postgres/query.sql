@@ -264,7 +264,7 @@ RETURNING *;
 
 -- name: CreateTrip :one
 -- car_id is the driver's current car (NULL if they have none); one car per driver.
-INSERT INTO trip(driver_id, total_cost, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
+INSERT INTO trip(driver_id, driver_allowance, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
 VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
        (SELECT cars.id FROM cars WHERE cars.current_driver_id = $1))
 RETURNING *;
@@ -274,15 +274,27 @@ INSERT INTO trip_expenses(trip_id, expenses_id)
 VALUES($1, $2);
 
 -- name: GetTrips :many
-SELECT *
-FROM trip
-ORDER BY id DESC;
+SELECT
+  t.*,
+  -- total_cost = fuel + trip expenses. driver_allowance and returned_amount are not part of it.
+  (SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)::float8 AS fuel_total,
+  (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
+  ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
+   + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_cost
+FROM trip t
+ORDER BY t.id DESC;
 
 -- name: GetTripsByDriver :many
-SELECT *
-FROM trip
-WHERE driver_id = $1
-ORDER BY id DESC;
+SELECT
+  t.*,
+  -- total_cost = fuel + trip expenses. driver_allowance and returned_amount are not part of it.
+  (SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)::float8 AS fuel_total,
+  (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
+  ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
+   + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_cost
+FROM trip t
+WHERE t.driver_id = $1
+ORDER BY t.id DESC;
 
 -- name: UpdateTripDriver :one
 UPDATE trip
@@ -348,8 +360,11 @@ SELECT
     WHERE te.trip_id = t.id),
     '[]'::json
   ) AS expenses,
-  -- Receipts only (trip_expenses); fuel and trip cash are not included.
+  -- total_cost = fuel + trip expenses. driver_allowance and returned_amount are not part of it.
+  (SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)::float8 AS fuel_total,
   (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
+  ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
+   + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_cost,
   COALESCE(
     (SELECT json_agg(x ORDER BY x.expense_name) FROM (
        SELECT te.expenses_id AS expense_id, e.name AS expense_name,
@@ -523,35 +538,28 @@ WHERE id = $1 AND status = 'maintenance';
 
 -- name: GetFinancialSummary :one
 -- TODO: maintenance_cost should be calculated from the maintenance_logs table.
+-- Fuel counts every fuel log, also fill-ups not tied to a trip. Driver allowance
+-- and returned money are not costs. trip_overheads is what /finance/trip-overhead records.
 SELECT
     COALESCE(SUM(CASE WHEN category = 'INCOME_DEPOSIT' OR category = 'INCOME_FINAL' THEN amount ELSE 0 END), 0) AS total_revenue,
     COALESCE(SUM(CASE WHEN category = 'EXPENSE_MAINTENANCE' THEN amount ELSE 0 END), 0) AS maintenance_cost,
     COALESCE(SUM(CASE WHEN category = 'EXPENSE_TRIP' THEN amount ELSE 0 END), 0) AS trip_overheads,
-    COALESCE(SUM(CASE WHEN category = 'EXPENSE_DRIVER_PAYROLL' THEN amount ELSE 0 END), 0) AS driver_payroll
+    COALESCE(SUM(CASE WHEN category = 'EXPENSE_DRIVER_PAYROLL' THEN amount ELSE 0 END), 0) AS driver_payroll,
+    (SELECT COALESCE(SUM(amount), 0) FROM fuel_logs)::float8 AS fuel_cost,
+    (SELECT COALESCE(SUM(cost), 0) FROM trip_expenses)::float8 AS trip_expenses
 FROM
     transactions;
 
 -- name: GetTripProfitability :one
+-- Expenses are the trip's total cost: fuel + trip expenses.
 SELECT
     t.id AS trip_id,
-    COALESCE(
-        SUM(CASE WHEN tx.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL') THEN tx.amount ELSE 0 END),
-        0
-    )::float8 AS total_revenue,
-
-    (
-        COALESCE(SUM(CASE WHEN tx.category IN ('EXPENSE_TRIP', 'EXPENSE_OVERHEAD') THEN tx.amount ELSE 0 END), 0)
-        - t.returned_amount
-    )::float8 AS total_expenses
-
-FROM
-    trip t
-LEFT JOIN
-    transactions tx ON t.id = tx.trip_id
-WHERE
-    t.id = $1
-GROUP BY
-    t.id;
+    (SELECT COALESCE(SUM(tx.amount), 0) FROM transactions tx
+     WHERE tx.trip_id = t.id AND tx.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL'))::float8 AS total_revenue,
+    ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
+     + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_expenses
+FROM trip t
+WHERE t.id = $1;
 
 
 -- name: GetTripTransactionDetail :one
@@ -587,8 +595,7 @@ GROUP BY d.id, c.license_plate;
 -- name: RegisterReturnPayment :one
 UPDATE trip
 SET
-    returned_amount = returned_amount + $2,
-    total_cost = total_cost - $2
+    returned_amount = COALESCE(returned_amount, 0) + $2
 WHERE id = $1
 RETURNING *;
 
@@ -640,7 +647,7 @@ RETURNING *;
 UPDATE trip
 SET
     driver_id           = COALESCE($2, driver_id),
-    total_cost          = COALESCE($3, total_cost),
+    driver_allowance    = COALESCE($3, driver_allowance),
     receipt_url         = COALESCE($4, receipt_url),
     approved_by         = COALESCE($5, approved_by),
     client_name         = COALESCE($6, client_name),
@@ -747,8 +754,8 @@ DELETE FROM fuel_logs WHERE id = $1;
 
 -- name: ListCosts :many
 -- One history of fuel, trip and driver costs, newest first. Each row says where
--- it comes from (source + source_id). This only lists records; it does not
--- decide which of them add up to a trip's real cost (see trip cash vs expenses).
+-- it comes from (source + source_id). This only lists records. A trip's total
+-- cost is its fuel + trip expenses (see GetTripDetail).
 -- car_id matches fuel rows and trip rows (through the trip's car). Driver pay
 -- is not tied to a car. Old finished trips may have no car.
 -- Rows saved without a date use the time they were recorded.

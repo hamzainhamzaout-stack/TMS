@@ -3272,9 +3272,10 @@ definitions:
       driver_id:
         type: "integer"
         format: "int32"
-      total_cost:
+      driver_allowance:
         type: "number"
         format: "double"
+        description: "Cash handed to the driver for the trip. Typed in; not part of total_cost or any profit figure."
       origin:
         type: "string"
       destination:
@@ -3322,9 +3323,22 @@ definitions:
       driver_id:
         type: "integer"
         format: "int32"
+      driver_allowance:
+        type: "number"
+        format: "double"
+        description: "Cash handed to the driver for the trip. Typed in; not part of total_cost or any profit figure."
+      fuel_total:
+        type: "number"
+        format: "double"
+        description: "Only in GET /admin/trip. Sum of the fuel log amounts linked to this trip."
       total_cost:
         type: "number"
         format: "double"
+        description: "Only in GET /admin/trip. Calculated: fuel_total + expenses_total. Not sent in requests; driver_allowance and returned_amount are not included."
+      expenses_total:
+        type: "number"
+        format: "double"
+        description: "Only in GET /admin/trip. Sum of the trip expense entries."
       receipt_url:
         type: "string"
         x-nullable: true
@@ -3418,9 +3432,10 @@ definitions:
       driver_id:
         type: "integer"
         format: "int32"
-      total_cost:
+      driver_allowance:
         type: "number"
         format: "double"
+        description: "Cash handed to the driver for the trip. Typed in; not part of total_cost or any profit figure."
       receipt_url:
         type: "string"
         x-nullable: true
@@ -3508,7 +3523,15 @@ definitions:
       expenses_total:
         type: "number"
         format: "double"
-        description: "Sum of `expenses[].cost` (receipts only; fuel and trip cash are not included)."
+        description: "Sum of `expenses[].cost`."
+      fuel_total:
+        type: "number"
+        format: "double"
+        description: "Sum of the fuel log amounts linked to this trip."
+      total_cost:
+        type: "number"
+        format: "double"
+        description: "Calculated: fuel_total + expenses_total. Not sent in requests; driver_allowance and returned_amount are not included."
       expense_totals:
         type: "array"
         description: "Receipts totalled per expense type, sorted by name."
@@ -3657,6 +3680,15 @@ definitions:
           trip_overheads:
             type: "number"
             format: "double"
+            description: "Costs recorded with POST /finance/trip-overhead."
+          fuel:
+            type: "number"
+            format: "double"
+            description: "All fuel logs, also fill-ups not linked to a trip."
+          trip_expenses:
+            type: "number"
+            format: "double"
+            description: "All trip expense entries."
       net_profit:
         type: "number"
         format: "double"
@@ -3694,6 +3726,7 @@ definitions:
       notes:
         type: "string"
   ReturnPayment:
+    description: "Adds `amount` to the trip's returned_amount. It is only recorded: it does not change total_cost or profit."
     type: "object"
     properties:
       trip_id:
