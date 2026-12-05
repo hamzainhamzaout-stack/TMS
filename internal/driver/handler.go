@@ -1152,7 +1152,8 @@ func errorStatus(err error) int {
 		errors.Is(err, ErrCarBusy),
 		errors.Is(err, ErrDriverHasCar),
 		errors.Is(err, ErrDriverNotDeleted),
-		errors.Is(err, ErrTripReferenceTaken):
+		errors.Is(err, ErrTripReferenceTaken),
+		errors.Is(err, ErrTripNotPaid):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

@@ -652,8 +652,23 @@ SET
     client_name         = COALESCE($6, client_name),
     total_quote         = COALESCE($7, total_quote),
     paid_amount         = COALESCE($8, paid_amount),
-    payment_status      = COALESCE($9, payment_status),
-    status              = COALESCE($10, status),
+    -- A new quote changes what is owed, so the payment status is worked out again.
+    -- In SET, a bare column name is the value before this update.
+    payment_status      = CASE
+        WHEN $7 IS NULL THEN COALESCE($9, payment_status)
+        WHEN COALESCE($8, paid_amount, 0) > 0
+         AND COALESCE($8, paid_amount, 0) >= COALESCE($7, 0) THEN 'PAID'::payment_status
+        WHEN COALESCE($8, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
+        ELSE 'PENDING'::payment_status
+    END,
+    -- A COMPLETED trip that owes money again (its quote was raised above what
+    -- was paid) goes back to DELIVERED. A quote of 0 or NULL never owes money.
+    status              = CASE
+        WHEN trip.status = 'COMPLETED'
+         AND COALESCE($7, total_quote, 0) > COALESCE($8, paid_amount, 0)
+            THEN 'DELIVERED'::trip_status
+        ELSE COALESCE($10, status)
+    END,
     origin              = COALESCE($11, origin),
     destination         = COALESCE($12, destination),
     departure_time      = COALESCE($13, departure_time),
@@ -691,6 +706,15 @@ SELECT EXISTS (
 UPDATE trip
 SET status = $2, updated_at = NOW()
 WHERE id = $1 AND isactive = TRUE
+RETURNING *;
+
+-- name: CompleteTrip :one
+-- Marks the trip COMPLETED only if the client has paid the full quote.
+-- A trip with no quote (0 or NULL) can always be completed.
+UPDATE trip
+SET status = 'COMPLETED', updated_at = NOW()
+WHERE id = $1 AND isactive = TRUE
+  AND (COALESCE(total_quote, 0) = 0 OR COALESCE(paid_amount, 0) >= total_quote)
 RETURNING *;
 
 

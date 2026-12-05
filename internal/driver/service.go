@@ -35,6 +35,7 @@ var (
 	ErrCarBusy                    = errors.New("this car's driver has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
 	ErrDriverHasCar               = errors.New("this driver already has a car; use the change-driver endpoint to move them")
 	ErrTripReferenceTaken         = errors.New("another trip already uses this reference")
+	ErrTripNotPaid                = errors.New("trip cannot be completed until the client has paid the full quote")
 	ErrInvalidTripReference       = errors.New("reference must be at most 100 characters")
 	ErrTripExpenseNotFound        = errors.New("trip expense not found")
 	ErrFuelLogNotFound            = errors.New("fuel log not found")
@@ -604,6 +605,9 @@ func (s *DriverService) ChangeTripStatus(ctx context.Context, tripID int32, stat
 	if !status.Valid() {
 		return dm_svc_db.Trip{}, ErrInvalidTripStatus
 	}
+	if status == dm_svc_db.TripStatusCOMPLETED {
+		return s.completeTrip(ctx, tripID)
+	}
 	if isOpenTrip(dm_svc_db.NullTripStatus{TripStatus: status, Valid: true}) {
 		current, err := s.queries.GetTripDetail(ctx, tripID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -627,6 +631,28 @@ func (s *DriverService) ChangeTripStatus(ctx context.Context, tripID int32, stat
 		return dm_svc_db.Trip{}, fmt.Errorf("failed to update trip status: %w", err)
 	}
 	return trip, nil
+}
+
+// completeTrip marks the trip COMPLETED. The payment check runs inside the
+// UPDATE, so a payment edited at the same moment cannot slip past it.
+func (s *DriverService) completeTrip(ctx context.Context, tripID int32) (dm_svc_db.Trip, error) {
+	trip, err := s.queries.CompleteTrip(ctx, tripID)
+	if err == nil {
+		return trip, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return dm_svc_db.Trip{}, fmt.Errorf("failed to complete trip: %w", err)
+	}
+	// No row changed: the trip is missing, deleted, or not fully paid.
+	current, err := s.queries.GetTripDetail(ctx, tripID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !current.Isactive) {
+		return dm_svc_db.Trip{}, ErrTripNotFound
+	}
+	if err != nil {
+		return dm_svc_db.Trip{}, fmt.Errorf("failed to get trip: %w", err)
+	}
+	owed := current.TotalQuote.Decimal.Sub(current.PaidAmount.Decimal)
+	return dm_svc_db.Trip{}, fmt.Errorf("%w: %s still owed", ErrTripNotPaid, owed.String())
 }
 
 func (s *DriverService) DeleteTrip(ctx context.Context, tripID int32) error {

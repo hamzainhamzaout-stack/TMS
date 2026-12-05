@@ -1624,6 +1624,7 @@ paths:
     patch:
       tags: ["Admin - Trips"]
       summary: "Update a trip"
+      description: "Fields left out keep their saved value. Sending `total_quote` works out `payment_status` again against the amount paid: `PAID` when the paid amount is at least the quote, `PARTIAL` when part of it is paid, `PENDING` when nothing is paid. If the trip is `COMPLETED` and the new quote is more than the amount paid, its status goes back to `DELIVERED`. A quote of 0 never puts a trip back."
       security:
         - CookieAuth: []
       consumes:
@@ -1687,7 +1688,7 @@ paths:
     patch:
       tags: ["Admin - Trips"]
       summary: "Change a trip's status"
-      description: "Any status can change to any other. New GPS points are only linked to `IN_TRANSIT` trips. Payments do not change the status."
+      description: "Any status can change to any other, with two limits: `COMPLETED` needs the client to have paid the full quote (a trip with no quote, 0 or null, can always be completed), and reopening a trip (`PLANNED` or `IN_TRANSIT`) needs its driver to be free. New GPS points are only linked to `IN_TRANSIT` trips. Payments do not change the status."
       security:
         - CookieAuth: []
       consumes:
@@ -1726,6 +1727,10 @@ paths:
           $ref: "#/responses/Unauthorized"
         "404":
           $ref: "#/responses/NotFound"
+        "409":
+          description: "Not fully paid, for COMPLETED (the message gives the amount still owed), or the driver has another open trip, for PLANNED or IN_TRANSIT"
+          schema:
+            $ref: "#/definitions/ErrorResponse"
         "500":
           $ref: "#/responses/InternalError"
   /admin/trip/{id}/locations:

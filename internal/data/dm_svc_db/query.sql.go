@@ -98,6 +98,49 @@ func (q *Queries) CompleteMaintenanceJob(ctx context.Context, id int32) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const completeTrip = `-- name: CompleteTrip :one
+UPDATE trip
+SET status = 'COMPLETED', updated_at = NOW()
+WHERE id = $1 AND isactive = TRUE
+  AND (COALESCE(total_quote, 0) = 0 OR COALESCE(paid_amount, 0) >= total_quote)
+RETURNING id, driver_id, receipt_url, approved_by, isactive, created_at, updated_at, client_name, total_quote, paid_amount, payment_status, status, origin, destination, departure_time, arrival_time, items, returned_amount, item_weight, co_driver_name, client_phone_number, settlement_due_date, reference, car_id, driver_allowance
+`
+
+// Marks the trip COMPLETED only if the client has paid the full quote.
+// A trip with no quote (0 or NULL) can always be completed.
+func (q *Queries) CompleteTrip(ctx context.Context, id int32) (Trip, error) {
+	row := q.db.QueryRow(ctx, completeTrip, id)
+	var i Trip
+	err := row.Scan(
+		&i.ID,
+		&i.DriverID,
+		&i.ReceiptUrl,
+		&i.ApprovedBy,
+		&i.Isactive,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClientName,
+		&i.TotalQuote,
+		&i.PaidAmount,
+		&i.PaymentStatus,
+		&i.Status,
+		&i.Origin,
+		&i.Destination,
+		&i.DepartureTime,
+		&i.ArrivalTime,
+		&i.Items,
+		&i.ReturnedAmount,
+		&i.ItemWeight,
+		&i.CoDriverName,
+		&i.ClientPhoneNumber,
+		&i.SettlementDueDate,
+		&i.Reference,
+		&i.CarID,
+		&i.DriverAllowance,
+	)
+	return i, err
+}
+
 const createCar = `-- name: CreateCar :one
 INSERT INTO cars(current_driver_id, license_plate, make, model, year, color, vin, fuel_type, transmission, mileage, status)
 VALUES( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -2695,8 +2738,23 @@ SET
     client_name         = COALESCE($6, client_name),
     total_quote         = COALESCE($7, total_quote),
     paid_amount         = COALESCE($8, paid_amount),
-    payment_status      = COALESCE($9, payment_status),
-    status              = COALESCE($10, status),
+    -- A new quote changes what is owed, so the payment status is worked out again.
+    -- In SET, a bare column name is the value before this update.
+    payment_status      = CASE
+        WHEN $7 IS NULL THEN COALESCE($9, payment_status)
+        WHEN COALESCE($8, paid_amount, 0) > 0
+         AND COALESCE($8, paid_amount, 0) >= COALESCE($7, 0) THEN 'PAID'::payment_status
+        WHEN COALESCE($8, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
+        ELSE 'PENDING'::payment_status
+    END,
+    -- A COMPLETED trip that owes money again (its quote was raised above what
+    -- was paid) goes back to DELIVERED. A quote of 0 or NULL never owes money.
+    status              = CASE
+        WHEN trip.status = 'COMPLETED'
+         AND COALESCE($7, total_quote, 0) > COALESCE($8, paid_amount, 0)
+            THEN 'DELIVERED'::trip_status
+        ELSE COALESCE($10, status)
+    END,
     origin              = COALESCE($11, origin),
     destination         = COALESCE($12, destination),
     departure_time      = COALESCE($13, departure_time),
