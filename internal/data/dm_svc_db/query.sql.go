@@ -7,6 +7,7 @@ package dm_svc_db
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,98 @@ type AddExpensesToTripParams struct {
 func (q *Queries) AddExpensesToTrip(ctx context.Context, arg AddExpensesToTripParams) error {
 	_, err := q.db.Exec(ctx, addExpensesToTrip, arg.TripID, arg.ExpensesID)
 	return err
+}
+
+const addFinanceAudit = `-- name: AddFinanceAudit :exec
+INSERT INTO finance_audit_log (entity_type, entity_id, trip_id, action, old_data, new_data, changed_by, changed_by_name)
+VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7::uuid,
+    (SELECT u.first_name || ' ' || u.last_name FROM users u WHERE u.id = $7::uuid)
+)
+`
+
+type AddFinanceAuditParams struct {
+	EntityType string          `json:"entity_type"`
+	EntityID   int32           `json:"entity_id"`
+	TripID     *int32          `json:"trip_id"`
+	Action     string          `json:"action"`
+	OldData    json.RawMessage `json:"old_data"`
+	NewData    json.RawMessage `json:"new_data"`
+	ChangedBy  pgtype.UUID     `json:"changed_by"`
+}
+
+// old_data/new_data are the row as JSON before and after; NULL for a create's
+// old_data and a delete's new_data.
+func (q *Queries) AddFinanceAudit(ctx context.Context, arg AddFinanceAuditParams) error {
+	_, err := q.db.Exec(ctx, addFinanceAudit,
+		arg.EntityType,
+		arg.EntityID,
+		arg.TripID,
+		arg.Action,
+		arg.OldData,
+		arg.NewData,
+		arg.ChangedBy,
+	)
+	return err
+}
+
+const addTripCashEntry = `-- name: AddTripCashEntry :one
+
+WITH bumped AS (
+    UPDATE trip
+    SET driver_allowance = driver_allowance
+            + CASE WHEN $1::trip_cash_type = 'ALLOWANCE' THEN $2::numeric ELSE 0 END,
+        returned_amount = COALESCE(returned_amount, 0)
+            + CASE WHEN $1::trip_cash_type = 'RETURN' THEN $2::numeric ELSE 0 END,
+        updated_at = NOW()
+    WHERE trip.id = $5 AND trip.isactive = TRUE
+      AND driver_allowance
+            + CASE WHEN $1::trip_cash_type = 'ALLOWANCE' THEN $2::numeric ELSE 0 END >= 0
+      AND COALESCE(returned_amount, 0)
+            + CASE WHEN $1::trip_cash_type = 'RETURN' THEN $2::numeric ELSE 0 END >= 0
+    RETURNING trip.id
+)
+INSERT INTO trip_cash_entries (trip_id, entry_type, amount, notes, created_by, created_by_name)
+SELECT bumped.id, $1::trip_cash_type, $2::numeric, $3,
+       $4::uuid,
+       (SELECT u.first_name || ' ' || u.last_name FROM users u WHERE u.id = $4::uuid)
+FROM bumped
+RETURNING id, trip_id, entry_type, amount, notes, created_by, created_by_name, created_at
+`
+
+type AddTripCashEntryParams struct {
+	EntryType TripCashType `json:"entry_type"`
+	Amount    float64      `json:"amount"`
+	Notes     *string      `json:"notes"`
+	CreatedBy pgtype.UUID  `json:"created_by"`
+	TripID    int32        `json:"trip_id"`
+}
+
+// ===== Finance ledgers (migration 00024) =====
+// Records allowance given to, or money returned by, the driver, and moves the
+// trip's running total by the same amount in this one statement. No row comes
+// back if the trip is missing or deleted, or the total would go below 0.
+func (q *Queries) AddTripCashEntry(ctx context.Context, arg AddTripCashEntryParams) (TripCashEntry, error) {
+	row := q.db.QueryRow(ctx, addTripCashEntry,
+		arg.EntryType,
+		arg.Amount,
+		arg.Notes,
+		arg.CreatedBy,
+		arg.TripID,
+	)
+	var i TripCashEntry
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.EntryType,
+		&i.Amount,
+		&i.Notes,
+		&i.CreatedBy,
+		&i.CreatedByName,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const adminExists = `-- name: AdminExists :one
@@ -470,15 +563,14 @@ func (q *Queries) CreateTransaction(ctx context.Context, arg CreateTransactionPa
 }
 
 const createTrip = `-- name: CreateTrip :one
-INSERT INTO trip(driver_id, driver_allowance, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
-VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+INSERT INTO trip(driver_id, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
+VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
        (SELECT cars.id FROM cars WHERE cars.current_driver_id = $1))
 RETURNING id, driver_id, receipt_url, approved_by, isactive, created_at, updated_at, client_name, total_quote, paid_amount, payment_status, status, origin, destination, departure_time, arrival_time, items, returned_amount, item_weight, co_driver_name, client_phone_number, settlement_due_date, reference, car_id, driver_allowance
 `
 
 type CreateTripParams struct {
 	DriverID          int32               `json:"driver_id"`
-	DriverAllowance   float64             `json:"driver_allowance"`
 	ApprovedBy        uuid.UUID           `json:"approved_by"`
 	Origin            *string             `json:"origin"`
 	Destination       *string             `json:"destination"`
@@ -496,10 +588,10 @@ type CreateTripParams struct {
 }
 
 // car_id is the driver's current car (NULL if they have none); one car per driver.
+// driver_allowance starts at 0: CreateTrip then adds the first allowance entry.
 func (q *Queries) CreateTrip(ctx context.Context, arg CreateTripParams) (Trip, error) {
 	row := q.db.QueryRow(ctx, createTrip,
 		arg.DriverID,
-		arg.DriverAllowance,
 		arg.ApprovedBy,
 		arg.Origin,
 		arg.Destination,
@@ -1095,6 +1187,30 @@ func (q *Queries) GetFuelLog(ctx context.Context, id int32) (FuelLog, error) {
 	return i, err
 }
 
+const getFuelLogForUpdate = `-- name: GetFuelLogForUpdate :one
+SELECT id, car_id, trip_id, driver_id, amount, liters, fuel_date, receipt_url, notes, created_by, created_at, updated_at FROM fuel_logs WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetFuelLogForUpdate(ctx context.Context, id int32) (FuelLog, error) {
+	row := q.db.QueryRow(ctx, getFuelLogForUpdate, id)
+	var i FuelLog
+	err := row.Scan(
+		&i.ID,
+		&i.CarID,
+		&i.TripID,
+		&i.DriverID,
+		&i.Amount,
+		&i.Liters,
+		&i.FuelDate,
+		&i.ReceiptUrl,
+		&i.Notes,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getMaintenanceJob = `-- name: GetMaintenanceJob :one
 SELECT m.id, m.car_id, m.maintenance_type, m.maintenance_name, m.cost, m.description, m.service_provider, m.service_date, m.created_at, m.status, m.completed_at, (m.cost + COALESCE(SUM(t.amount), 0))::float8 AS total_cost
 FROM maintenance_logs m
@@ -1229,6 +1345,34 @@ func (q *Queries) GetTransaction(ctx context.Context, id int32) (Transaction, er
 	return i, err
 }
 
+const getTripCashTotalsForUpdate = `-- name: GetTripCashTotalsForUpdate :one
+SELECT id, driver_allowance, COALESCE(returned_amount, 0)::float8 AS returned_amount, isactive
+FROM trip
+WHERE id = $1
+FOR UPDATE
+`
+
+type GetTripCashTotalsForUpdateRow struct {
+	ID              int32   `json:"id"`
+	DriverAllowance float64 `json:"driver_allowance"`
+	ReturnedAmount  float64 `json:"returned_amount"`
+	Isactive        bool    `json:"isactive"`
+}
+
+// Locks the trip row until the transaction ends, so two edits can't both read
+// the old total.
+func (q *Queries) GetTripCashTotalsForUpdate(ctx context.Context, id int32) (GetTripCashTotalsForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getTripCashTotalsForUpdate, id)
+	var i GetTripCashTotalsForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.DriverAllowance,
+		&i.ReturnedAmount,
+		&i.Isactive,
+	)
+	return i, err
+}
+
 const getTripDetail = `-- name: GetTripDetail :one
 SELECT
   t.id, t.driver_id, t.receipt_url, t.approved_by, t.isactive, t.created_at, t.updated_at, t.client_name, t.total_quote, t.paid_amount, t.payment_status, t.status, t.origin, t.destination, t.departure_time, t.arrival_time, t.items, t.returned_amount, t.item_weight, t.co_driver_name, t.client_phone_number, t.settlement_due_date, t.reference, t.car_id, t.driver_allowance,
@@ -1256,6 +1400,10 @@ SELECT
   (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
   ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
    + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_cost,
+  -- What the driver should hand back: allowance minus trip expenses. Negative
+  -- means the driver spent more than the allowance.
+  (COALESCE(t.driver_allowance, 0)
+   - (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS amount_to_return,
   COALESCE(
     (SELECT json_agg(x ORDER BY x.expense_name) FROM (
        SELECT te.expenses_id AS expense_id, e.name AS expense_name,
@@ -1287,7 +1435,14 @@ SELECT
     JOIN users u ON tr.handled_by = u.id
     WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL')),
     '[]'::json
-  ) AS incomes
+  ) AS incomes,
+  -- Every allowance and return entry, oldest first. driver_allowance and
+  -- returned_amount are their totals.
+  COALESCE(
+    (SELECT json_agg(ce ORDER BY ce.created_at, ce.id)
+     FROM trip_cash_entries ce WHERE ce.trip_id = t.id),
+    '[]'::json
+  ) AS cash_entries
 FROM trip t
 JOIN driver d ON t.driver_id = d.id
 WHERE t.id = $1
@@ -1325,8 +1480,10 @@ type GetTripDetailRow struct {
 	FuelTotal         float64             `json:"fuel_total"`
 	ExpensesTotal     float64             `json:"expenses_total"`
 	TotalCost         float64             `json:"total_cost"`
+	AmountToReturn    float64             `json:"amount_to_return"`
 	ExpenseTotals     interface{}         `json:"expense_totals"`
 	Incomes           interface{}         `json:"incomes"`
+	CashEntries       interface{}         `json:"cash_entries"`
 }
 
 func (q *Queries) GetTripDetail(ctx context.Context, id int32) (GetTripDetailRow, error) {
@@ -1364,8 +1521,30 @@ func (q *Queries) GetTripDetail(ctx context.Context, id int32) (GetTripDetailRow
 		&i.FuelTotal,
 		&i.ExpensesTotal,
 		&i.TotalCost,
+		&i.AmountToReturn,
 		&i.ExpenseTotals,
 		&i.Incomes,
+		&i.CashEntries,
+	)
+	return i, err
+}
+
+const getTripExpenseForUpdate = `-- name: GetTripExpenseForUpdate :one
+SELECT trip_id, expenses_id, receipt_url, remark, cost, transaction_date, updated_at, id FROM trip_expenses WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetTripExpenseForUpdate(ctx context.Context, id int32) (TripExpense, error) {
+	row := q.db.QueryRow(ctx, getTripExpenseForUpdate, id)
+	var i TripExpense
+	err := row.Scan(
+		&i.TripID,
+		&i.ExpensesID,
+		&i.ReceiptUrl,
+		&i.Remark,
+		&i.Cost,
+		&i.TransactionDate,
+		&i.UpdatedAt,
+		&i.ID,
 	)
 	return i, err
 }
@@ -1934,6 +2113,52 @@ func (q *Queries) ListDrivers(ctx context.Context) ([]Driver, error) {
 	return items, nil
 }
 
+const listFinanceAudit = `-- name: ListFinanceAudit :many
+SELECT id, entity_type, entity_id, trip_id, action, old_data, new_data, changed_by, changed_by_name, changed_at FROM finance_audit_log
+WHERE ($1::text IS NULL OR entity_type = $1)
+  AND ($2::int IS NULL OR entity_id = $2)
+  AND ($3::int IS NULL OR trip_id = $3)
+ORDER BY changed_at DESC, id DESC
+`
+
+type ListFinanceAuditParams struct {
+	EntityType *string `json:"entity_type"`
+	EntityID   *int32  `json:"entity_id"`
+	TripID     *int32  `json:"trip_id"`
+}
+
+// Newest first. Every filter is optional; a NULL filter matches everything.
+func (q *Queries) ListFinanceAudit(ctx context.Context, arg ListFinanceAuditParams) ([]FinanceAuditLog, error) {
+	rows, err := q.db.Query(ctx, listFinanceAudit, arg.EntityType, arg.EntityID, arg.TripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FinanceAuditLog
+	for rows.Next() {
+		var i FinanceAuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.EntityType,
+			&i.EntityID,
+			&i.TripID,
+			&i.Action,
+			&i.OldData,
+			&i.NewData,
+			&i.ChangedBy,
+			&i.ChangedByName,
+			&i.ChangedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFuelLogs = `-- name: ListFuelLogs :many
 SELECT id, car_id, trip_id, driver_id, amount, liters, fuel_date, receipt_url, notes, created_by, created_at, updated_at FROM fuel_logs
 WHERE ($1::int IS NULL OR car_id = $1)
@@ -2087,6 +2312,41 @@ func (q *Queries) ListMaintenanceJobs(ctx context.Context, carID *int32) ([]List
 	return items, nil
 }
 
+const listTripCashEntries = `-- name: ListTripCashEntries :many
+SELECT id, trip_id, entry_type, amount, notes, created_by, created_by_name, created_at FROM trip_cash_entries
+WHERE trip_id = $1
+ORDER BY created_at, id
+`
+
+func (q *Queries) ListTripCashEntries(ctx context.Context, tripID int32) ([]TripCashEntry, error) {
+	rows, err := q.db.Query(ctx, listTripCashEntries, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TripCashEntry
+	for rows.Next() {
+		var i TripCashEntry
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.EntryType,
+			&i.Amount,
+			&i.Notes,
+			&i.CreatedBy,
+			&i.CreatedByName,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTripExpenses = `-- name: ListTripExpenses :many
 SELECT te.id, te.trip_id, te.expenses_id AS expense_id, e.name AS expense_name,
        te.cost::float8 AS cost, te.receipt_url, te.remark, te.transaction_date
@@ -2193,52 +2453,6 @@ WHERE id = $1
 func (q *Queries) PermanentlyDeleteDriver(ctx context.Context, id int32) error {
 	_, err := q.db.Exec(ctx, permanentlyDeleteDriver, id)
 	return err
-}
-
-const registerReturnPayment = `-- name: RegisterReturnPayment :one
-UPDATE trip
-SET
-    returned_amount = COALESCE(returned_amount, 0) + $2
-WHERE id = $1
-RETURNING id, driver_id, receipt_url, approved_by, isactive, created_at, updated_at, client_name, total_quote, paid_amount, payment_status, status, origin, destination, departure_time, arrival_time, items, returned_amount, item_weight, co_driver_name, client_phone_number, settlement_due_date, reference, car_id, driver_allowance
-`
-
-type RegisterReturnPaymentParams struct {
-	ID             int32               `json:"id"`
-	ReturnedAmount decimal.NullDecimal `json:"returned_amount"`
-}
-
-func (q *Queries) RegisterReturnPayment(ctx context.Context, arg RegisterReturnPaymentParams) (Trip, error) {
-	row := q.db.QueryRow(ctx, registerReturnPayment, arg.ID, arg.ReturnedAmount)
-	var i Trip
-	err := row.Scan(
-		&i.ID,
-		&i.DriverID,
-		&i.ReceiptUrl,
-		&i.ApprovedBy,
-		&i.Isactive,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.ClientName,
-		&i.TotalQuote,
-		&i.PaidAmount,
-		&i.PaymentStatus,
-		&i.Status,
-		&i.Origin,
-		&i.Destination,
-		&i.DepartureTime,
-		&i.ArrivalTime,
-		&i.Items,
-		&i.ReturnedAmount,
-		&i.ItemWeight,
-		&i.CoDriverName,
-		&i.ClientPhoneNumber,
-		&i.SettlementDueDate,
-		&i.Reference,
-		&i.CarID,
-		&i.DriverAllowance,
-	)
-	return i, err
 }
 
 const releaseCarFromMaintenance = `-- name: ReleaseCarFromMaintenance :exec
@@ -2732,41 +2946,39 @@ const updateTrip = `-- name: UpdateTrip :one
 UPDATE trip
 SET
     driver_id           = COALESCE($2, driver_id),
-    driver_allowance    = COALESCE($3, driver_allowance),
-    receipt_url         = COALESCE($4, receipt_url),
-    approved_by         = COALESCE($5, approved_by),
-    client_name         = COALESCE($6, client_name),
-    total_quote         = COALESCE($7, total_quote),
-    paid_amount         = COALESCE($8, paid_amount),
+    receipt_url         = COALESCE($3, receipt_url),
+    approved_by         = COALESCE($4, approved_by),
+    client_name         = COALESCE($5, client_name),
+    total_quote         = COALESCE($6, total_quote),
+    paid_amount         = COALESCE($7, paid_amount),
     -- A new quote changes what is owed, so the payment status is worked out again.
     -- In SET, a bare column name is the value before this update.
     payment_status      = CASE
-        WHEN $7 IS NULL THEN COALESCE($9, payment_status)
-        WHEN COALESCE($8, paid_amount, 0) > 0
-         AND COALESCE($8, paid_amount, 0) >= COALESCE($7, 0) THEN 'PAID'::payment_status
-        WHEN COALESCE($8, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
+        WHEN $6 IS NULL THEN COALESCE($8, payment_status)
+        WHEN COALESCE($7, paid_amount, 0) > 0
+         AND COALESCE($7, paid_amount, 0) >= COALESCE($6, 0) THEN 'PAID'::payment_status
+        WHEN COALESCE($7, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
         ELSE 'PENDING'::payment_status
     END,
     -- A COMPLETED trip that owes money again (its quote was raised above what
     -- was paid) goes back to DELIVERED. A quote of 0 or NULL never owes money.
     status              = CASE
         WHEN trip.status = 'COMPLETED'
-         AND COALESCE($7, total_quote, 0) > COALESCE($8, paid_amount, 0)
+         AND COALESCE($6, total_quote, 0) > COALESCE($7, paid_amount, 0)
             THEN 'DELIVERED'::trip_status
-        ELSE COALESCE($10, status)
+        ELSE COALESCE($9, status)
     END,
-    origin              = COALESCE($11, origin),
-    destination         = COALESCE($12, destination),
-    departure_time      = COALESCE($13, departure_time),
-    arrival_time        = COALESCE($14, arrival_time),
-    items               = COALESCE($15, items),
-    returned_amount     = COALESCE($16, returned_amount),
-    client_phone_number = COALESCE($17, client_phone_number),
+    origin              = COALESCE($10, origin),
+    destination         = COALESCE($11, destination),
+    departure_time      = COALESCE($12, departure_time),
+    arrival_time        = COALESCE($13, arrival_time),
+    items               = COALESCE($14, items),
+    client_phone_number = COALESCE($15, client_phone_number),
     updated_at          = NOW(),
-    item_weight         = COALESCE($18, item_weight),
-    co_driver_name      = COALESCE($19, co_driver_name),
-    settlement_due_date = COALESCE($20, settlement_due_date),
-    reference           = COALESCE($21, reference),
+    item_weight         = COALESCE($16, item_weight),
+    co_driver_name      = COALESCE($17, co_driver_name),
+    settlement_due_date = COALESCE($18, settlement_due_date),
+    reference           = COALESCE($19, reference),
     -- An open trip moved to another driver uses that driver's car.
     -- Finished trips keep the car they were done with.
     car_id              = CASE
@@ -2781,7 +2993,6 @@ RETURNING id, driver_id, receipt_url, approved_by, isactive, created_at, updated
 type UpdateTripParams struct {
 	ID                int32               `json:"id"`
 	DriverID          int32               `json:"driver_id"`
-	DriverAllowance   float64             `json:"driver_allowance"`
 	ReceiptUrl        *string             `json:"receipt_url"`
 	ApprovedBy        uuid.UUID           `json:"approved_by"`
 	ClientName        *string             `json:"client_name"`
@@ -2794,7 +3005,6 @@ type UpdateTripParams struct {
 	DepartureTime     pgtype.Timestamp    `json:"departure_time"`
 	ArrivalTime       pgtype.Timestamp    `json:"arrival_time"`
 	Items             *string             `json:"items"`
-	ReturnedAmount    decimal.NullDecimal `json:"returned_amount"`
 	ClientPhoneNumber *string             `json:"client_phone_number"`
 	ItemWeight        decimal.NullDecimal `json:"item_weight"`
 	CoDriverName      *string             `json:"co_driver_name"`
@@ -2813,11 +3023,12 @@ type UpdateTripParams struct {
 //
 // WHERE id = $1
 // RETURNING *;
+// driver_allowance and returned_amount are not set here: they change only
+// through AddTripCashEntry, so every change is recorded.
 func (q *Queries) UpdateTrip(ctx context.Context, arg UpdateTripParams) (Trip, error) {
 	row := q.db.QueryRow(ctx, updateTrip,
 		arg.ID,
 		arg.DriverID,
-		arg.DriverAllowance,
 		arg.ReceiptUrl,
 		arg.ApprovedBy,
 		arg.ClientName,
@@ -2830,7 +3041,6 @@ func (q *Queries) UpdateTrip(ctx context.Context, arg UpdateTripParams) (Trip, e
 		arg.DepartureTime,
 		arg.ArrivalTime,
 		arg.Items,
-		arg.ReturnedAmount,
 		arg.ClientPhoneNumber,
 		arg.ItemWeight,
 		arg.CoDriverName,

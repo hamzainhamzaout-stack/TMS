@@ -413,11 +413,10 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tripData := dm_svc_db.CreateTripParams{
-		DriverID:        req.DriverID,
-		DriverAllowance: req.DriverAllowance,
-		ApprovedBy:      approvedBy,
-		Origin:          &req.Origin,
-		Destination:     &req.Destination,
+		DriverID:    req.DriverID,
+		ApprovedBy:  approvedBy,
+		Origin:      &req.Origin,
+		Destination: &req.Destination,
 		DepartureTime: pgtype.Timestamp{
 			Time:  time.Time(req.DepartureTime),
 			Valid: true,
@@ -442,7 +441,8 @@ func (h *DriverHandler) CreateTrip(w http.ResponseWriter, r *http.Request) {
 		},
 		Reference: &req.Reference,
 	}
-	tripID, err := h.service.CreateTrip(r.Context(), tripData)
+	// The allowance is recorded as the first cash entry, made by this user.
+	tripID, err := h.service.CreateTrip(r.Context(), tripData, req.DriverAllowance, approvedBy)
 	if err != nil {
 		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
@@ -514,22 +514,17 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 		Reference:         req.Reference,
 	}
 
-	// driver_id and driver_allowance are NOT NULL, so sqlc made them plain values that
-	// can't be nil. If one is missing, keep the trip's current value.
-	if req.DriverID == nil || req.DriverAllowance == nil {
+	// driver_id is NOT NULL, so sqlc made it a plain value that can't be nil.
+	// If it is missing, keep the trip's current driver.
+	if req.DriverID == nil {
 		current, err := h.service.GetTripDetailService(r.Context(), int32(tripIDInt))
 		if err != nil {
 			responses.ErrorJSONResponse(errors.New("trip not found"), http.StatusNotFound, w, nil)
 			return
 		}
 		tripData.DriverID = current.DriverID
-		tripData.DriverAllowance = current.DriverAllowance
-	}
-	if req.DriverID != nil {
+	} else {
 		tripData.DriverID = *req.DriverID
-	}
-	if req.DriverAllowance != nil {
-		tripData.DriverAllowance = *req.DriverAllowance
 	}
 	if req.DepartureTime != nil {
 		tripData.DepartureTime = pgtype.Timestamp{Time: time.Time(*req.DepartureTime), Valid: true}
@@ -546,7 +541,9 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	if req.ItemWeight != nil {
 		tripData.ItemWeight = NewNullDecimalFromFloat(*req.ItemWeight)
 	}
-	trip, err := h.service.UpdateTrip(r.Context(), &tripData)
+	// driver_allowance here is the new total; the service records the
+	// difference as a cash entry, so the change stays on record.
+	trip, err := h.service.UpdateTrip(r.Context(), &tripData, req.DriverAllowance, approvedBy)
 	if err != nil {
 		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
@@ -683,6 +680,11 @@ func (h *DriverHandler) ListTripExpenses(w http.ResponseWriter, r *http.Request)
 //		var createTripExpense TripExpense
 //	}
 func (h *DriverHandler) CreateTripExpenseHandler(w http.ResponseWriter, r *http.Request) {
+	userID, err := currentUser(r)
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusUnauthorized, w, nil)
+		return
+	}
 	tripID, err := strconv.Atoi(chi.URLParam(r, "id"))
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
@@ -768,7 +770,7 @@ func (h *DriverHandler) CreateTripExpenseHandler(w http.ResponseWriter, r *http.
 		TransactionDate: transactionDate,
 	}
 
-	res, err := h.service.CreateTripExpenseService(r.Context(), expenseTrip)
+	res, err := h.service.CreateTripExpenseService(r.Context(), expenseTrip, userID)
 	if err != nil {
 		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
@@ -1131,7 +1133,8 @@ func errorStatus(err error) int {
 		errors.Is(err, ErrInvalidTripStatus),
 		errors.Is(err, ErrInvalidTripReference),
 		errors.Is(err, ErrInvalidFuelLog),
-		errors.Is(err, ErrInvalidCostFilter):
+		errors.Is(err, ErrInvalidCostFilter),
+		errors.Is(err, ErrInvalidCashEntry):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDriverNotFound),
 		errors.Is(err, ErrCarNotFound),
@@ -1153,7 +1156,8 @@ func errorStatus(err error) int {
 		errors.Is(err, ErrDriverHasCar),
 		errors.Is(err, ErrDriverNotDeleted),
 		errors.Is(err, ErrTripReferenceTaken),
-		errors.Is(err, ErrTripNotPaid):
+		errors.Is(err, ErrTripNotPaid),
+		errors.Is(err, ErrCashTotalNegative):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
@@ -1191,10 +1195,9 @@ func (h *DriverHandler) GetTripProfitability(w http.ResponseWriter, r *http.Requ
 func (h *DriverHandler) RegisterReturnPayment(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("Registering return payment")
 
-	userID, ok := auth.GetUserIDFromContext(r.Context())
-	if !ok {
-		log.Print("user_id not found in context")
-		responses.ErrorJSONResponse(fmt.Errorf("unauthorized action"), http.StatusUnauthorized, w, nil)
+	userID, err := currentUser(r)
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusUnauthorized, w, nil)
 		return
 	}
 
@@ -1205,7 +1208,7 @@ func (h *DriverHandler) RegisterReturnPayment(w http.ResponseWriter, r *http.Req
 	}
 	payment, err := h.service.RegisterReturnPaymentService(r.Context(), req, userID)
 	if err != nil {
-		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
+		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}
 	responses.SuccessJSONResponse("return payment created successfully", payment, http.StatusOK, w)
@@ -1214,6 +1217,11 @@ func (h *DriverHandler) RegisterReturnPayment(w http.ResponseWriter, r *http.Req
 // UpdateTripExpense edits one trip expense entry: PATCH /finance/trip-expense/{id},
 // where id is the entry's id. Every field is optional; a missing one keeps its value.
 func (h *DriverHandler) UpdateTripExpense(w http.ResponseWriter, r *http.Request) {
+	userID, err := currentUser(r)
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusUnauthorized, w, nil)
+		return
+	}
 	id, err := parseIDParam(r, "id")
 	if err != nil {
 		responses.ErrorJSONResponse(errors.New("invalid trip expense id"), http.StatusBadRequest, w, nil)
@@ -1246,7 +1254,7 @@ func (h *DriverHandler) UpdateTripExpense(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	res, err := h.service.UpdateTripExpense(r.Context(), params)
+	res, err := h.service.UpdateTripExpense(r.Context(), params, userID)
 	if err != nil {
 		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
@@ -1491,6 +1499,11 @@ func (h *DriverHandler) ListFuelLogs(w http.ResponseWriter, r *http.Request) {
 // UpdateFuelLog: PATCH /finance/fuel/{id} (multipart form). Fields: amount,
 // liters, fuel_date, notes, receipt. A missing field keeps its value.
 func (h *DriverHandler) UpdateFuelLog(w http.ResponseWriter, r *http.Request) {
+	userID, err := currentUser(r)
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusUnauthorized, w, nil)
+		return
+	}
 	id, err := parseIDParam(r, "id")
 	if err != nil {
 		responses.ErrorJSONResponse(errors.New("invalid fuel log id"), http.StatusBadRequest, w, nil)
@@ -1526,7 +1539,7 @@ func (h *DriverHandler) UpdateFuelLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fuel, err := h.service.UpdateFuelLog(r.Context(), params)
+	fuel, err := h.service.UpdateFuelLog(r.Context(), params, userID)
 	if err != nil {
 		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
@@ -1536,12 +1549,17 @@ func (h *DriverHandler) UpdateFuelLog(w http.ResponseWriter, r *http.Request) {
 
 // DeleteFuelLog: DELETE /finance/fuel/{id}
 func (h *DriverHandler) DeleteFuelLog(w http.ResponseWriter, r *http.Request) {
+	userID, err := currentUser(r)
+	if err != nil {
+		responses.ErrorJSONResponse(err, http.StatusUnauthorized, w, nil)
+		return
+	}
 	id, err := parseIDParam(r, "id")
 	if err != nil {
 		responses.ErrorJSONResponse(errors.New("invalid fuel log id"), http.StatusBadRequest, w, nil)
 		return
 	}
-	if err := h.service.DeleteFuelLog(r.Context(), id); err != nil {
+	if err := h.service.DeleteFuelLog(r.Context(), id, userID); err != nil {
 		responses.ErrorJSONResponse(err, errorStatus(err), w, nil)
 		return
 	}

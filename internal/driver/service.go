@@ -534,8 +534,10 @@ func (s *DriverService) ChangeCarDriver(ctx context.Context, driverID int32, car
 	return nil
 }
 
-func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTripParams) (int32, error) {
-	s.logger.Info("Creating trip", "trip", trip)
+// CreateTrip creates the trip and, if allowance is more than 0, records it as
+// the trip's first allowance entry, made by userID.
+func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTripParams, allowance float64, userID uuid.UUID) (int32, error) {
+	s.logger.Info("Creating trip", "trip", trip, "allowance", allowance)
 	ref, err := normalizeReference(trip.Reference)
 	if err != nil {
 		return 0, err
@@ -544,12 +546,30 @@ func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTri
 	if err := s.checkDriverFree(ctx, trip.DriverID, 0); err != nil {
 		return 0, err
 	}
-	tripReturning, err := s.queries.CreateTrip(ctx, trip)
-	if isUniqueViolation(err, "trip_reference_unique") {
-		return 0, ErrTripReferenceTaken
-	}
+	var tripReturning dm_svc_db.Trip
+	err = s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		var err error
+		tripReturning, err = q.CreateTrip(ctx, trip)
+		if isUniqueViolation(err, "trip_reference_unique") {
+			return ErrTripReferenceTaken
+		}
+		if err != nil {
+			return fmt.Errorf("failed to create trip: %w", err)
+		}
+		if allowance == 0 {
+			return nil
+		}
+		_, err = addTripCashEntry(ctx, q, CashEntryInput{
+			TripID: tripReturning.ID,
+			Type:   dm_svc_db.TripCashTypeALLOWANCE,
+			Amount: allowance,
+			Notes:  "Initial allowance",
+			UserID: userID,
+		})
+		return err
+	})
 	if err != nil {
-		return 0, fmt.Errorf("failed to create trip: %w", err)
+		return 0, err
 	}
 
 	// for _, expense := range trip.ExpenseIDs {
@@ -561,8 +581,8 @@ func (s *DriverService) CreateTrip(ctx context.Context, trip dm_svc_db.CreateTri
 	// 	}
 	// }
 
-	// The driver allowance is saved on the trip only: it is not a cost, so no
-	// expense transaction is made for it.
+	// The driver allowance is not a cost, so no expense transaction is made for
+	// it; it is recorded in trip_cash_entries instead.
 	s.logger.Info("Successfully created", "trip", tripReturning)
 	return tripReturning.ID, nil
 }
@@ -572,7 +592,9 @@ func (s *DriverService) ListTrips(ctx context.Context) ([]dm_svc_db.GetTripsRow,
 	return s.queries.GetTrips(ctx)
 }
 
-func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTripParams) (dm_svc_db.Trip, error) {
+// UpdateTrip edits the trip. A non-nil allowance is the new allowance total: the
+// difference from the current total is recorded as an entry made by userID.
+func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTripParams, allowance *float64, userID uuid.UUID) (dm_svc_db.Trip, error) {
 	s.logger.Info("Updating trip", "trip", trip)
 	ref, err := normalizeReference(trip.Reference)
 	if err != nil {
@@ -592,10 +614,20 @@ func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTr
 			return dm_svc_db.Trip{}, err
 		}
 	}
-	updated, err := s.queries.UpdateTrip(ctx, *trip)
-	if isUniqueViolation(err, "trip_reference_unique") {
-		return dm_svc_db.Trip{}, ErrTripReferenceTaken
-	}
+	var updated dm_svc_db.Trip
+	err = s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		if allowance != nil {
+			if err := setTripCashTotal(ctx, q, trip.ID, dm_svc_db.TripCashTypeALLOWANCE, *allowance, userID); err != nil {
+				return err
+			}
+		}
+		var err error
+		updated, err = q.UpdateTrip(ctx, *trip)
+		if isUniqueViolation(err, "trip_reference_unique") {
+			return ErrTripReferenceTaken
+		}
+		return err
+	})
 	return updated, err
 }
 
@@ -727,9 +759,22 @@ func (s *DriverService) GetStatsService(ctx context.Context) (dm_svc_db.GetDashb
 func (s *DriverService) CreateTripExpenseService(
 	ctx context.Context,
 	tripExpense domain.TripExpense,
+	userID uuid.UUID,
 ) (dm_svc_db.TripExpense, error) {
+	var tripExpenseData dm_svc_db.TripExpense
+	err := s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		var err error
+		tripExpenseData, err = createTripExpense(ctx, q, tripExpense)
+		if err != nil {
+			return err
+		}
+		return addAudit(ctx, q, auditTripExpense, tripExpenseData.ID, &tripExpenseData.TripID, "CREATE", nil, tripExpenseData, userRef(userID))
+	})
+	return tripExpenseData, err
+}
 
-	tripExpenseData, err := s.queries.CreateTripExpense(ctx, dm_svc_db.CreateTripExpenseParams{
+func createTripExpense(ctx context.Context, q *dm_svc_db.Queries, tripExpense domain.TripExpense) (dm_svc_db.TripExpense, error) {
+	tripExpenseData, err := q.CreateTripExpense(ctx, dm_svc_db.CreateTripExpenseParams{
 		TripID:     int32(tripExpense.TripID),
 		ExpensesID: int32(tripExpense.ExpenseID),
 		Cost:       tripExpense.Cost, // float64 now matches generated type
@@ -1271,30 +1316,40 @@ func (s *DriverService) GetTripProfitabilityService(ctx context.Context, tripID 
 	}, nil
 }
 
-func (s *DriverService) RegisterReturnPaymentService(ctx context.Context, req domain.ReturnPayment, userID string) (dm_svc_db.Trip, error) {
+// RegisterReturnPaymentService records money the driver handed back as a RETURN
+// cash entry, and returns the trip with its new totals.
+func (s *DriverService) RegisterReturnPaymentService(ctx context.Context, req domain.ReturnPayment, userID uuid.UUID) (dm_svc_db.GetTripDetailRow, error) {
 	s.logger.Info("Registering return payment", "tripID", req.TripID)
-
-	amt := decimal.NewFromFloat(req.Amount)
-	trip, err := s.queries.RegisterReturnPayment(ctx, dm_svc_db.RegisterReturnPaymentParams{
-		ID: int32(req.TripID),
-		ReturnedAmount: decimal.NullDecimal{
-			Decimal: amt,
-			Valid:   true,
-		},
-	})
-	if err != nil {
-		return dm_svc_db.Trip{}, err
+	if _, err := s.AddTripCashEntry(ctx, CashEntryInput{
+		TripID: int32(req.TripID),
+		Type:   dm_svc_db.TripCashTypeRETURN,
+		Amount: req.Amount,
+		Notes:  req.Notes,
+		UserID: userID,
+	}); err != nil {
+		return dm_svc_db.GetTripDetailRow{}, err
 	}
-	return trip, nil
+	return s.queries.GetTripDetail(ctx, int32(req.TripID))
 }
 
-// UpdateTripExpense edits one trip expense entry by its id. Nil fields keep the saved value.
-func (s *DriverService) UpdateTripExpense(ctx context.Context, params dm_svc_db.UpdateTripExpenseParams) (dm_svc_db.TripExpense, error) {
+// UpdateTripExpense edits one trip expense entry by its id. Nil fields keep the
+// saved value. The entry before and after goes into the audit log.
+func (s *DriverService) UpdateTripExpense(ctx context.Context, params dm_svc_db.UpdateTripExpenseParams, userID uuid.UUID) (dm_svc_db.TripExpense, error) {
 	s.logger.Info("Updating trip expense", "id", params.ID)
-	expense, err := s.queries.UpdateTripExpense(ctx, params)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return dm_svc_db.TripExpense{}, ErrTripExpenseNotFound
-	}
+	var expense dm_svc_db.TripExpense
+	err := s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		before, err := q.GetTripExpenseForUpdate(ctx, params.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTripExpenseNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get trip expense: %w", err)
+		}
+		if expense, err = q.UpdateTripExpense(ctx, params); err != nil {
+			return err
+		}
+		return addAudit(ctx, q, auditTripExpense, expense.ID, &expense.TripID, "UPDATE", before, expense, userRef(userID))
+	})
 	return expense, err
 }
 
@@ -1347,7 +1402,15 @@ func (s *DriverService) CreateFuelLog(ctx context.Context, params dm_svc_db.Crea
 	if !params.FuelDate.Valid {
 		params.FuelDate = pgtype.Date{Time: time.Now(), Valid: true}
 	}
-	return s.queries.CreateFuelLog(ctx, params)
+	var fuel dm_svc_db.FuelLog
+	err = s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		var err error
+		if fuel, err = q.CreateFuelLog(ctx, params); err != nil {
+			return err
+		}
+		return addAudit(ctx, q, auditFuelLog, fuel.ID, fuel.TripID, "CREATE", nil, fuel, params.CreatedBy)
+	})
+	return fuel, err
 }
 
 func (s *DriverService) ListFuelLogs(ctx context.Context, params dm_svc_db.ListFuelLogsParams) ([]dm_svc_db.FuelLog, error) {
@@ -1358,8 +1421,9 @@ func (s *DriverService) ListFuelLogs(ctx context.Context, params dm_svc_db.ListF
 	return logs, err
 }
 
-// UpdateFuelLog corrects a fill-up. Nil fields keep the saved value.
-func (s *DriverService) UpdateFuelLog(ctx context.Context, params dm_svc_db.UpdateFuelLogParams) (dm_svc_db.FuelLog, error) {
+// UpdateFuelLog corrects a fill-up. Nil fields keep the saved value. The log
+// before and after goes into the audit log.
+func (s *DriverService) UpdateFuelLog(ctx context.Context, params dm_svc_db.UpdateFuelLogParams, userID uuid.UUID) (dm_svc_db.FuelLog, error) {
 	s.logger.Info("Updating fuel log", "id", params.ID)
 	if params.Amount.Valid && !params.Amount.Decimal.IsPositive() {
 		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: amount must be more than 0", ErrInvalidFuelLog)
@@ -1367,23 +1431,39 @@ func (s *DriverService) UpdateFuelLog(ctx context.Context, params dm_svc_db.Upda
 	if params.Liters.Valid && !params.Liters.Decimal.IsPositive() {
 		return dm_svc_db.FuelLog{}, fmt.Errorf("%w: liters must be more than 0", ErrInvalidFuelLog)
 	}
-	fuel, err := s.queries.UpdateFuelLog(ctx, params)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return dm_svc_db.FuelLog{}, ErrFuelLogNotFound
-	}
+	var fuel dm_svc_db.FuelLog
+	err := s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		before, err := q.GetFuelLogForUpdate(ctx, params.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrFuelLogNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get fuel log: %w", err)
+		}
+		if fuel, err = q.UpdateFuelLog(ctx, params); err != nil {
+			return err
+		}
+		return addAudit(ctx, q, auditFuelLog, fuel.ID, fuel.TripID, "UPDATE", before, fuel, userRef(userID))
+	})
 	return fuel, err
 }
 
-func (s *DriverService) DeleteFuelLog(ctx context.Context, id int32) error {
+// DeleteFuelLog deletes a fill-up. The deleted log is kept in the audit log.
+func (s *DriverService) DeleteFuelLog(ctx context.Context, id int32, userID uuid.UUID) error {
 	s.logger.Info("Deleting fuel log", "id", id)
-	rows, err := s.queries.DeleteFuelLog(ctx, id)
-	if err != nil {
-		return fmt.Errorf("failed to delete fuel log: %w", err)
-	}
-	if rows == 0 {
-		return ErrFuelLogNotFound
-	}
-	return nil
+	return s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		before, err := q.GetFuelLogForUpdate(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrFuelLogNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get fuel log: %w", err)
+		}
+		if _, err := q.DeleteFuelLog(ctx, id); err != nil {
+			return fmt.Errorf("failed to delete fuel log: %w", err)
+		}
+		return addAudit(ctx, q, auditFuelLog, before.ID, before.TripID, "DELETE", before, nil, userRef(userID))
+	})
 }
 
 // ListCosts returns the fuel, trip and driver cost history, newest first.

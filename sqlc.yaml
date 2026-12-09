@@ -30,3 +30,13 @@ sql:
               type: "NullDecimal"
           - db_type: "pg_catalog.numeric"
             go_type: "float64"
+          # Audit rows keep JSON snapshots; RawMessage sends them as JSON, not base64.
+          - db_type: "jsonb"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          - db_type: "jsonb"
+            nullable: true
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"

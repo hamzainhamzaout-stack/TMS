@@ -6,6 +6,7 @@ package dm_svc_db
 
 import (
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -283,6 +284,57 @@ func (e TransactionCategory) Valid() bool {
 	return false
 }
 
+type TripCashType string
+
+const (
+	TripCashTypeALLOWANCE TripCashType = "ALLOWANCE"
+	TripCashTypeRETURN    TripCashType = "RETURN"
+)
+
+func (e *TripCashType) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = TripCashType(s)
+	case string:
+		*e = TripCashType(s)
+	default:
+		return fmt.Errorf("unsupported scan type for TripCashType: %T", src)
+	}
+	return nil
+}
+
+type NullTripCashType struct {
+	TripCashType TripCashType `json:"trip_cash_type"`
+	Valid        bool         `json:"valid"` // Valid is true if TripCashType is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullTripCashType) Scan(value interface{}) error {
+	if value == nil {
+		ns.TripCashType, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.TripCashType.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullTripCashType) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.TripCashType), nil
+}
+
+func (e TripCashType) Valid() bool {
+	switch e {
+	case TripCashTypeALLOWANCE,
+		TripCashTypeRETURN:
+		return true
+	}
+	return false
+}
+
 type TripStatus string
 
 const (
@@ -471,6 +523,19 @@ type Expense struct {
 	Name string `json:"name"`
 }
 
+type FinanceAuditLog struct {
+	ID            int64            `json:"id"`
+	EntityType    string           `json:"entity_type"`
+	EntityID      int32            `json:"entity_id"`
+	TripID        *int32           `json:"trip_id"`
+	Action        string           `json:"action"`
+	OldData       json.RawMessage  `json:"old_data"`
+	NewData       json.RawMessage  `json:"new_data"`
+	ChangedBy     pgtype.UUID      `json:"changed_by"`
+	ChangedByName *string          `json:"changed_by_name"`
+	ChangedAt     pgtype.Timestamp `json:"changed_at"`
+}
+
 type FuelLog struct {
 	ID         int32               `json:"id"`
 	CarID      int32               `json:"car_id"`
@@ -575,6 +640,17 @@ type Trip struct {
 	Reference         *string             `json:"reference"`
 	CarID             *int32              `json:"car_id"`
 	DriverAllowance   float64             `json:"driver_allowance"`
+}
+
+type TripCashEntry struct {
+	ID            int32            `json:"id"`
+	TripID        int32            `json:"trip_id"`
+	EntryType     TripCashType     `json:"entry_type"`
+	Amount        float64          `json:"amount"`
+	Notes         *string          `json:"notes"`
+	CreatedBy     pgtype.UUID      `json:"created_by"`
+	CreatedByName *string          `json:"created_by_name"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
 }
 
 type TripExpense struct {

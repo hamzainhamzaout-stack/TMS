@@ -264,8 +264,9 @@ RETURNING *;
 
 -- name: CreateTrip :one
 -- car_id is the driver's current car (NULL if they have none); one car per driver.
-INSERT INTO trip(driver_id, driver_allowance, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
-VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+-- driver_allowance starts at 0: CreateTrip then adds the first allowance entry.
+INSERT INTO trip(driver_id, approved_by, origin, destination, departure_time, arrival_time, items, total_quote, item_weight, co_driver_name, client_name, client_phone_number, settlement_due_date, status, reference, car_id)
+VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
        (SELECT cars.id FROM cars WHERE cars.current_driver_id = $1))
 RETURNING *;
 
@@ -365,6 +366,10 @@ SELECT
   (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS expenses_total,
   ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
    + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_cost,
+  -- What the driver should hand back: allowance minus trip expenses. Negative
+  -- means the driver spent more than the allowance.
+  (COALESCE(t.driver_allowance, 0)
+   - (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS amount_to_return,
   COALESCE(
     (SELECT json_agg(x ORDER BY x.expense_name) FROM (
        SELECT te.expenses_id AS expense_id, e.name AS expense_name,
@@ -396,7 +401,14 @@ SELECT
     JOIN users u ON tr.handled_by = u.id
     WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL')),
     '[]'::json
-  ) AS incomes
+  ) AS incomes,
+  -- Every allowance and return entry, oldest first. driver_allowance and
+  -- returned_amount are their totals.
+  COALESCE(
+    (SELECT json_agg(ce ORDER BY ce.created_at, ce.id)
+     FROM trip_cash_entries ce WHERE ce.trip_id = t.id),
+    '[]'::json
+  ) AS cash_entries
 FROM trip t
 JOIN driver d ON t.driver_id = d.id
 WHERE t.id = $1;
@@ -591,13 +603,6 @@ LEFT JOIN driver_ledger dl ON d.id = dl.driver_id
 WHERE d.id = $1
 GROUP BY d.id, c.license_plate;
 
--- name: RegisterReturnPayment :one
-UPDATE trip
-SET
-    returned_amount = COALESCE(returned_amount, 0) + $2
-WHERE id = $1
-RETURNING *;
-
 -- name: UpdateUser :one
 UPDATE users
 SET
@@ -643,44 +648,44 @@ RETURNING *;
 -- RETURNING *;
 
 -- name: UpdateTrip :one
+-- driver_allowance and returned_amount are not set here: they change only
+-- through AddTripCashEntry, so every change is recorded.
 UPDATE trip
 SET
     driver_id           = COALESCE($2, driver_id),
-    driver_allowance    = COALESCE($3, driver_allowance),
-    receipt_url         = COALESCE($4, receipt_url),
-    approved_by         = COALESCE($5, approved_by),
-    client_name         = COALESCE($6, client_name),
-    total_quote         = COALESCE($7, total_quote),
-    paid_amount         = COALESCE($8, paid_amount),
+    receipt_url         = COALESCE($3, receipt_url),
+    approved_by         = COALESCE($4, approved_by),
+    client_name         = COALESCE($5, client_name),
+    total_quote         = COALESCE($6, total_quote),
+    paid_amount         = COALESCE($7, paid_amount),
     -- A new quote changes what is owed, so the payment status is worked out again.
     -- In SET, a bare column name is the value before this update.
     payment_status      = CASE
-        WHEN $7 IS NULL THEN COALESCE($9, payment_status)
-        WHEN COALESCE($8, paid_amount, 0) > 0
-         AND COALESCE($8, paid_amount, 0) >= COALESCE($7, 0) THEN 'PAID'::payment_status
-        WHEN COALESCE($8, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
+        WHEN $6 IS NULL THEN COALESCE($8, payment_status)
+        WHEN COALESCE($7, paid_amount, 0) > 0
+         AND COALESCE($7, paid_amount, 0) >= COALESCE($6, 0) THEN 'PAID'::payment_status
+        WHEN COALESCE($7, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
         ELSE 'PENDING'::payment_status
     END,
     -- A COMPLETED trip that owes money again (its quote was raised above what
     -- was paid) goes back to DELIVERED. A quote of 0 or NULL never owes money.
     status              = CASE
         WHEN trip.status = 'COMPLETED'
-         AND COALESCE($7, total_quote, 0) > COALESCE($8, paid_amount, 0)
+         AND COALESCE($6, total_quote, 0) > COALESCE($7, paid_amount, 0)
             THEN 'DELIVERED'::trip_status
-        ELSE COALESCE($10, status)
+        ELSE COALESCE($9, status)
     END,
-    origin              = COALESCE($11, origin),
-    destination         = COALESCE($12, destination),
-    departure_time      = COALESCE($13, departure_time),
-    arrival_time        = COALESCE($14, arrival_time),
-    items               = COALESCE($15, items),
-    returned_amount     = COALESCE($16, returned_amount),
-    client_phone_number = COALESCE($17, client_phone_number),
+    origin              = COALESCE($10, origin),
+    destination         = COALESCE($11, destination),
+    departure_time      = COALESCE($12, departure_time),
+    arrival_time        = COALESCE($13, arrival_time),
+    items               = COALESCE($14, items),
+    client_phone_number = COALESCE($15, client_phone_number),
     updated_at          = NOW(),
-    item_weight         = COALESCE($18, item_weight),
-    co_driver_name      = COALESCE($19, co_driver_name),
-    settlement_due_date = COALESCE($20, settlement_due_date),
-    reference           = COALESCE($21, reference),
+    item_weight         = COALESCE($16, item_weight),
+    co_driver_name      = COALESCE($17, co_driver_name),
+    settlement_due_date = COALESCE($18, settlement_due_date),
+    reference           = COALESCE($19, reference),
     -- An open trip moved to another driver uses that driver's car.
     -- Finished trips keep the car they were done with.
     car_id              = CASE
@@ -820,3 +825,67 @@ WHERE (sqlc.narg('cost_type')::text IS NULL OR c.cost_type = sqlc.narg('cost_typ
   AND (sqlc.narg('from_date')::date IS NULL OR c.cost_date >= sqlc.narg('from_date')::date)
   AND (sqlc.narg('to_date')::date IS NULL OR c.cost_date < sqlc.narg('to_date')::date + 1)
 ORDER BY c.cost_date DESC NULLS LAST, c.source, c.source_id DESC;
+
+-- ===== Finance ledgers (migration 00024) =====
+
+-- name: AddTripCashEntry :one
+-- Records allowance given to, or money returned by, the driver, and moves the
+-- trip's running total by the same amount in this one statement. No row comes
+-- back if the trip is missing or deleted, or the total would go below 0.
+WITH bumped AS (
+    UPDATE trip
+    SET driver_allowance = driver_allowance
+            + CASE WHEN sqlc.arg('entry_type')::trip_cash_type = 'ALLOWANCE' THEN sqlc.arg('amount')::numeric ELSE 0 END,
+        returned_amount = COALESCE(returned_amount, 0)
+            + CASE WHEN sqlc.arg('entry_type')::trip_cash_type = 'RETURN' THEN sqlc.arg('amount')::numeric ELSE 0 END,
+        updated_at = NOW()
+    WHERE trip.id = sqlc.arg('trip_id') AND trip.isactive = TRUE
+      AND driver_allowance
+            + CASE WHEN sqlc.arg('entry_type')::trip_cash_type = 'ALLOWANCE' THEN sqlc.arg('amount')::numeric ELSE 0 END >= 0
+      AND COALESCE(returned_amount, 0)
+            + CASE WHEN sqlc.arg('entry_type')::trip_cash_type = 'RETURN' THEN sqlc.arg('amount')::numeric ELSE 0 END >= 0
+    RETURNING trip.id
+)
+INSERT INTO trip_cash_entries (trip_id, entry_type, amount, notes, created_by, created_by_name)
+SELECT bumped.id, sqlc.arg('entry_type')::trip_cash_type, sqlc.arg('amount')::numeric, sqlc.narg('notes'),
+       sqlc.narg('created_by')::uuid,
+       (SELECT u.first_name || ' ' || u.last_name FROM users u WHERE u.id = sqlc.narg('created_by')::uuid)
+FROM bumped
+RETURNING *;
+
+-- name: ListTripCashEntries :many
+SELECT * FROM trip_cash_entries
+WHERE trip_id = $1
+ORDER BY created_at, id;
+
+-- name: GetTripCashTotalsForUpdate :one
+-- Locks the trip row until the transaction ends, so two edits can't both read
+-- the old total.
+SELECT id, driver_allowance, COALESCE(returned_amount, 0)::float8 AS returned_amount, isactive
+FROM trip
+WHERE id = $1
+FOR UPDATE;
+
+-- name: GetTripExpenseForUpdate :one
+SELECT * FROM trip_expenses WHERE id = $1 FOR UPDATE;
+
+-- name: GetFuelLogForUpdate :one
+SELECT * FROM fuel_logs WHERE id = $1 FOR UPDATE;
+
+-- name: AddFinanceAudit :exec
+-- old_data/new_data are the row as JSON before and after; NULL for a create's
+-- old_data and a delete's new_data.
+INSERT INTO finance_audit_log (entity_type, entity_id, trip_id, action, old_data, new_data, changed_by, changed_by_name)
+VALUES (
+    sqlc.arg('entity_type'), sqlc.arg('entity_id'), sqlc.narg('trip_id'), sqlc.arg('action'),
+    sqlc.narg('old_data'), sqlc.narg('new_data'), sqlc.narg('changed_by')::uuid,
+    (SELECT u.first_name || ' ' || u.last_name FROM users u WHERE u.id = sqlc.narg('changed_by')::uuid)
+);
+
+-- name: ListFinanceAudit :many
+-- Newest first. Every filter is optional; a NULL filter matches everything.
+SELECT * FROM finance_audit_log
+WHERE (sqlc.narg('entity_type')::text IS NULL OR entity_type = sqlc.narg('entity_type'))
+  AND (sqlc.narg('entity_id')::int IS NULL OR entity_id = sqlc.narg('entity_id'))
+  AND (sqlc.narg('trip_id')::int IS NULL OR trip_id = sqlc.narg('trip_id'))
+ORDER BY changed_at DESC, id DESC;

@@ -86,7 +86,10 @@ type TripProfitability struct {
 	NetProfit     float64 `json:"net_profit"`
 }
 
+// ReturnPayment is money the driver hands back. A negative amount corrects an
+// earlier return and needs notes.
 type ReturnPayment struct {
 	TripID int     `json:"trip_id"`
 	Amount float64 `json:"amount"`
+	Notes  string  `json:"notes"`
 }

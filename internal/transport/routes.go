@@ -207,6 +207,8 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			// Trips are listed and read at /admin/trip; this adds a trip expense.
 			r.Post("/{id}", di.DriverHandler.CreateTripExpenseHandler)
 			r.Get("/{id}/expenses", di.DriverHandler.ListTripExpenses)
+			r.Post("/{id}/cash-entries", di.DriverHandler.AddTripCashEntry)
+			r.Get("/{id}/cash-entries", di.DriverHandler.ListTripCashEntries)
 		})
 		financeRoute.Patch("/trip-expense/{id}", di.DriverHandler.UpdateTripExpense)
 		financeRoute.Post("/trip-return", di.DriverHandler.RegisterReturnPayment)
@@ -217,6 +219,7 @@ func NewRoutes(di *wiring.DependencyContainer) *chi.Mux {
 			r.Delete("/{id}", di.DriverHandler.DeleteFuelLog)
 		})
 		financeRoute.Get("/costs", di.DriverHandler.ListCosts)
+		financeRoute.Get("/audit", di.DriverHandler.ListFinanceAudit)
 	})
 
 	router.Route("/user", func(userRoute chi.Router) {
