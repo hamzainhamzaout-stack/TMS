@@ -2334,6 +2334,7 @@ paths:
     get:
       tags: ["Admin - Income"]
       summary: "Get trip profitability (admin only)"
+      description: "Money received minus the trip's total cost (fuel + trip expenses), with the cost broken down. Admin only: managers get 403."
       security:
         - CookieAuth: []
       produces:
@@ -3815,13 +3816,33 @@ definitions:
       total_revenue:
         type: "number"
         format: "double"
-        description: "Sum of the trip's income entries: INCOME_DEPOSIT + INCOME_FINAL + INCOME_ADJUSTMENT."
+        description: "Money received: sum of the trip's income entries (INCOME_DEPOSIT + INCOME_FINAL + INCOME_ADJUSTMENT). Same as received_amount on the trip detail."
+        example: 40000
+      fuel_cost:
+        type: "number"
+        format: "double"
+        description: "Sum of the fuel logs linked to the trip."
+        example: 10000
+      trip_expenses:
+        type: "number"
+        format: "double"
+        description: "Sum of the trip's expense entries (receipts)."
+        example: 5000
+      total_cost:
+        type: "number"
+        format: "double"
+        description: "fuel_cost + trip_expenses. Same as total_cost on the trip detail. Driver allowance and returned money are not costs; maintenance and payroll are not linked to trips."
+        example: 15000
       total_expenses:
         type: "number"
         format: "double"
+        description: "Deprecated: same value as total_cost, kept for older clients. Use total_cost."
+        example: 15000
       net_profit:
         type: "number"
         format: "double"
+        description: "total_revenue - total_cost. Negative means the trip lost money."
+        example: 25000
   ReturnPayment:
     description: "Records a RETURN cash entry by the logged-in user, which adds `amount` to the trip's returned_amount. It does not change total_cost or profit. Same as POST /finance/trip/{id}/cash-entries with entry_type RETURN."
     type: "object"

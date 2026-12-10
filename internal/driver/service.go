@@ -1332,16 +1332,16 @@ func (s *DriverService) GetTripProfitabilityService(ctx context.Context, tripID 
 		return domain.TripProfitability{}, err
 	}
 
-	totalExpenses := profitability.TotalExpenses
-	totalRevenue := profitability.TotalRevenue
-
-	netProfit := totalRevenue - totalExpenses
+	totalCost := profitability.FuelCost + profitability.TripExpenses
 
 	return domain.TripProfitability{
 		TripID:        tripID,
-		TotalRevenue:  totalRevenue,
-		TotalExpenses: totalExpenses,
-		NetProfit:     netProfit,
+		TotalRevenue:  profitability.TotalRevenue,
+		FuelCost:      profitability.FuelCost,
+		TripExpenses:  profitability.TripExpenses,
+		TotalCost:     totalCost,
+		TotalExpenses: totalCost,
+		NetProfit:     profitability.TotalRevenue - totalCost,
 	}, nil
 }
 

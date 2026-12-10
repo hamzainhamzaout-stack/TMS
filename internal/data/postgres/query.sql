@@ -575,14 +575,14 @@ FROM
     transactions;
 
 -- name: GetTripProfitability :one
--- Expenses are the trip's total cost: fuel + trip expenses.
+-- The trip's total cost is fuel + trip expenses; the service adds them up.
 SELECT
     t.id AS trip_id,
     (SELECT COALESCE(SUM(tx.amount), 0) FROM transactions tx
      WHERE tx.trip_id = t.id
        AND tx.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT'))::float8 AS total_revenue,
-    ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
-     + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_expenses
+    (SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)::float8 AS fuel_cost,
+    (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS trip_expenses
 FROM trip t
 WHERE t.id = $1;
 

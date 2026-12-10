@@ -1572,23 +1572,29 @@ SELECT
     (SELECT COALESCE(SUM(tx.amount), 0) FROM transactions tx
      WHERE tx.trip_id = t.id
        AND tx.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT'))::float8 AS total_revenue,
-    ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
-     + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_expenses
+    (SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)::float8 AS fuel_cost,
+    (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id)::float8 AS trip_expenses
 FROM trip t
 WHERE t.id = $1
 `
 
 type GetTripProfitabilityRow struct {
-	TripID        int32   `json:"trip_id"`
-	TotalRevenue  float64 `json:"total_revenue"`
-	TotalExpenses float64 `json:"total_expenses"`
+	TripID       int32   `json:"trip_id"`
+	TotalRevenue float64 `json:"total_revenue"`
+	FuelCost     float64 `json:"fuel_cost"`
+	TripExpenses float64 `json:"trip_expenses"`
 }
 
-// Expenses are the trip's total cost: fuel + trip expenses.
+// The trip's total cost is fuel + trip expenses; the service adds them up.
 func (q *Queries) GetTripProfitability(ctx context.Context, id int32) (GetTripProfitabilityRow, error) {
 	row := q.db.QueryRow(ctx, getTripProfitability, id)
 	var i GetTripProfitabilityRow
-	err := row.Scan(&i.TripID, &i.TotalRevenue, &i.TotalExpenses)
+	err := row.Scan(
+		&i.TripID,
+		&i.TotalRevenue,
+		&i.FuelCost,
+		&i.TripExpenses,
+	)
 	return i, err
 }
 

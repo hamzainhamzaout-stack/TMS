@@ -79,11 +79,16 @@ type ExpenseSummary struct {
 	TripExpenses  float64 `json:"trip_expenses"`
 }
 
+// TripProfitability is what the client paid minus what the trip cost.
 type TripProfitability struct {
-	TripID        int32   `json:"trip_id"`
-	TotalRevenue  float64 `json:"total_revenue"`
+	TripID       int32   `json:"trip_id"`
+	TotalRevenue float64 `json:"total_revenue"` // all income entries
+	FuelCost     float64 `json:"fuel_cost"`
+	TripExpenses float64 `json:"trip_expenses"`
+	TotalCost    float64 `json:"total_cost"` // fuel_cost + trip_expenses
+	// TotalExpenses is the same as TotalCost; kept for clients that read it.
 	TotalExpenses float64 `json:"total_expenses"`
-	NetProfit     float64 `json:"net_profit"`
+	NetProfit     float64 `json:"net_profit"` // total_revenue - total_cost
 }
 
 // ReturnPayment is money the driver hands back. A negative amount corrects an
