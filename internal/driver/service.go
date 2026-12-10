@@ -21,21 +21,25 @@ import (
 )
 
 var (
-	ErrDriverNotFound             = errors.New("driver not found")
-	ErrDriverNotInactive          = errors.New("only inactive drivers can be permanently deleted")
-	ErrDriverNotDeleted           = errors.New("this driver is not deleted (inactive), so there is nothing to restore")
-	ErrDriverHasHistory           = errors.New("this driver has trips or ledger entries and cannot be permanently deleted")
-	ErrCarNotFound                = errors.New("car not found")
-	ErrCarInactive                = errors.New("this car is inactive")
-	ErrCarNotInactive             = errors.New("only inactive cars can be permanently deleted")
-	ErrCarHasHistory              = errors.New("this car has maintenance jobs or fuel logs and cannot be permanently deleted")
-	ErrTripNotFound               = errors.New("trip not found")
-	ErrInvalidTripStatus          = errors.New("status must be PLANNED, IN_TRANSIT, DELIVERED, COMPLETED or CANCELLED")
-	ErrDriverBusy                 = errors.New("this driver already has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
-	ErrCarBusy                    = errors.New("this car's driver has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
-	ErrDriverHasCar               = errors.New("this driver already has a car; use the change-driver endpoint to move them")
-	ErrTripReferenceTaken         = errors.New("another trip already uses this reference")
-	ErrTripNotPaid                = errors.New("trip cannot be completed until the client has paid the full quote")
+	ErrDriverNotFound     = errors.New("driver not found")
+	ErrDriverNotInactive  = errors.New("only inactive drivers can be permanently deleted")
+	ErrDriverNotDeleted   = errors.New("this driver is not deleted (inactive), so there is nothing to restore")
+	ErrDriverHasHistory   = errors.New("this driver has trips or ledger entries and cannot be permanently deleted")
+	ErrCarNotFound        = errors.New("car not found")
+	ErrCarInactive        = errors.New("this car is inactive")
+	ErrCarNotInactive     = errors.New("only inactive cars can be permanently deleted")
+	ErrCarHasHistory      = errors.New("this car has maintenance jobs or fuel logs and cannot be permanently deleted")
+	ErrTripNotFound       = errors.New("trip not found")
+	ErrInvalidTripStatus  = errors.New("status must be PLANNED, IN_TRANSIT, DELIVERED, COMPLETED or CANCELLED")
+	ErrDriverBusy         = errors.New("this driver already has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
+	ErrCarBusy            = errors.New("this car's driver has a PLANNED or IN_TRANSIT trip; deliver or cancel it first")
+	ErrDriverHasCar       = errors.New("this driver already has a car; use the change-driver endpoint to move them")
+	ErrTripReferenceTaken = errors.New("another trip already uses this reference")
+	ErrTripNotPaid        = errors.New("trip cannot be completed until the client has paid the full quote")
+	// Adjustments are not advance or settlement payments: they are corrected by
+	// editing the trip's paid amount, which records a new adjustment.
+	ErrNotAdvancePayment          = errors.New("transaction is not an advance payment")
+	ErrNotSettlementPayment       = errors.New("transaction is not a settlement payment")
 	ErrInvalidTripReference       = errors.New("reference must be at most 100 characters")
 	ErrTripExpenseNotFound        = errors.New("trip expense not found")
 	ErrFuelLogNotFound            = errors.New("fuel log not found")
@@ -630,7 +634,7 @@ func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTr
 			if _, err := q.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
 				TripID:          &trip.ID,
 				Amount:          diff,
-				Category:        dm_svc_db.TransactionCategoryINCOMEDEPOSIT,
+				Category:        dm_svc_db.TransactionCategoryINCOMEADJUSTMENT,
 				PaymentMethod:   "ADJUSTMENT",
 				HandledBy:       userRef(userID),
 				Notes:           &note,
@@ -912,7 +916,7 @@ func (s *DriverService) UpdateAdvancePaymentService(ctx context.Context, transac
 		return dm_svc_db.Transaction{}, fmt.Errorf("failed to get transaction: %w", err)
 	}
 	if oldTx.Category != dm_svc_db.TransactionCategoryINCOMEDEPOSIT {
-		return dm_svc_db.Transaction{}, fmt.Errorf("transaction is not an advance payment")
+		return dm_svc_db.Transaction{}, ErrNotAdvancePayment
 	}
 	oldAmount := oldTx.Amount
 
@@ -958,7 +962,7 @@ func (s *DriverService) UpdateSettlementPaymentService(ctx context.Context, tran
 		return dm_svc_db.Transaction{}, fmt.Errorf("failed to get transaction: %w", err)
 	}
 	if oldTx.Category != dm_svc_db.TransactionCategoryINCOMEFINAL {
-		return dm_svc_db.Transaction{}, fmt.Errorf("transaction is not a settlement payment")
+		return dm_svc_db.Transaction{}, ErrNotSettlementPayment
 	}
 	oldAmount := oldTx.Amount
 

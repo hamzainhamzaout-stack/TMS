@@ -234,6 +234,7 @@ const (
 	TransactionCategoryEXPENSEOVERHEAD      TransactionCategory = "EXPENSE_OVERHEAD"
 	TransactionCategoryEXPENSEMAINTENANCE   TransactionCategory = "EXPENSE_MAINTENANCE"
 	TransactionCategoryEXPENSEDRIVERPAYROLL TransactionCategory = "EXPENSE_DRIVER_PAYROLL"
+	TransactionCategoryINCOMEADJUSTMENT     TransactionCategory = "INCOME_ADJUSTMENT"
 )
 
 func (e *TransactionCategory) Scan(src interface{}) error {
@@ -278,7 +279,8 @@ func (e TransactionCategory) Valid() bool {
 		TransactionCategoryEXPENSETRIP,
 		TransactionCategoryEXPENSEOVERHEAD,
 		TransactionCategoryEXPENSEMAINTENANCE,
-		TransactionCategoryEXPENSEDRIVERPAYROLL:
+		TransactionCategoryEXPENSEDRIVERPAYROLL,
+		TransactionCategoryINCOMEADJUSTMENT:
 		return true
 	}
 	return false

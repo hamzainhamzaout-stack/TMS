@@ -1624,7 +1624,7 @@ paths:
     patch:
       tags: ["Admin - Trips"]
       summary: "Update a trip"
-      description: "Fields left out keep their saved value. Sending `total_quote` works out `payment_status` again against the amount paid: `PAID` when the paid amount is at least the quote, `PARTIAL` when part of it is paid, `PENDING` when nothing is paid. If the trip is `COMPLETED` and the new quote is more than the amount paid, its status goes back to `DELIVERED`. A quote of 0 never puts a trip back."
+      description: "Fields left out keep their saved value. Sending `paid_amount` sets the new total paid; the difference from the current value is saved as an `INCOME_ADJUSTMENT` entry in the trip's `incomes`, by the logged-in user (sending the same value saves nothing). Sending `total_quote` or `paid_amount` works out `payment_status` again: `PAID` when the paid amount is more than 0 and at least the quote, `PARTIAL` when part of it is paid, `PENDING` when nothing is paid. If the trip is `COMPLETED` and the quote is more than the amount paid, its status goes back to `DELIVERED`. A quote of 0 never puts a trip back."
       security:
         - CookieAuth: []
       consumes:
@@ -1982,6 +1982,7 @@ paths:
     patch:
       tags: ["Admin - Income"]
       summary: "Update advance payment"
+      description: "Only works on INCOME_DEPOSIT entries. Any other entry, including an INCOME_ADJUSTMENT, gives 400 (`transaction is not an advance payment`). To correct an adjustment, PATCH the trip's `paid_amount` again."
       security:
         - CookieAuth: []
       consumes:
@@ -2053,6 +2054,7 @@ paths:
     patch:
       tags: ["Admin - Income"]
       summary: "Update settlement payment"
+      description: "Only works on INCOME_FINAL entries. Any other entry, including an INCOME_ADJUSTMENT, gives 400 (`transaction is not a settlement payment`). To correct an adjustment, PATCH the trip's `paid_amount` again."
       security:
         - CookieAuth: []
       consumes:
@@ -3380,6 +3382,11 @@ definitions:
       total_quote:
         type: "number"
         format: "double"
+      paid_amount:
+        type: "number"
+        format: "double"
+        minimum: 0
+        description: "PATCH only (ignored on create). The new total the client has paid; negative gives 400. The difference from the current paid amount is recorded as an `INCOME_ADJUSTMENT` income entry. For real payments use POST /admin/income/advance or /admin/income/settlement."
       item_weight:
         type: "number"
         format: "double"
@@ -3633,8 +3640,19 @@ definitions:
             expense_name: {type: "string", example: "Food"}
             count: {type: "integer", description: "Number of entries of this type"}
             total: {type: "number", format: "double"}
+      received_amount:
+        type: "number"
+        format: "double"
+        description: "Calculated: sum of all entries in `incomes` (INCOME_DEPOSIT + INCOME_FINAL + INCOME_ADJUSTMENT). What the client has paid; equals paid_amount."
+        example: 40000
+      outstanding_amount:
+        type: "number"
+        format: "double"
+        description: "Calculated: total_quote - received_amount. What the client still owes; negative when the client overpaid."
+        example: 2160333
       incomes:
         type: "array"
+        description: "Every income entry of the trip (advances, settlements and adjustments), oldest first (transaction_date, then id)."
         items:
           $ref: "#/definitions/TripDetailIncome"
       cash_entries:
@@ -3764,6 +3782,7 @@ definitions:
       revenue:
         type: "number"
         format: "double"
+        description: "Sum of all income entries: INCOME_DEPOSIT + INCOME_FINAL + INCOME_ADJUSTMENT."
       expenses:
         type: "object"
         properties:
@@ -3796,6 +3815,7 @@ definitions:
       total_revenue:
         type: "number"
         format: "double"
+        description: "Sum of the trip's income entries: INCOME_DEPOSIT + INCOME_FINAL + INCOME_ADJUSTMENT."
       total_expenses:
         type: "number"
         format: "double"
@@ -4021,9 +4041,11 @@ definitions:
         type: "number"
       category:
         type: "string"
-        enum: ["INCOME_DEPOSIT", "INCOME_FINAL"]
+        enum: ["INCOME_DEPOSIT", "INCOME_FINAL", "INCOME_ADJUSTMENT"]
+        description: "INCOME_DEPOSIT = advance, INCOME_FINAL = settlement, INCOME_ADJUSTMENT = correction to the paid amount (not real cash; can't be edited, and its amount can be negative)."
       payment_method:
         type: "string"
+        description: "`ADJUSTMENT` for INCOME_ADJUSTMENT entries."
       notes:
         type: "string"
         x-nullable: true
@@ -4038,14 +4060,18 @@ definitions:
       receiver_name:
         type: "string"
         x-nullable: true
+        description: "Null for INCOME_ADJUSTMENT entries."
       creator:
         type: "object"
+        description: "Who recorded the entry. Both fields are null for entries made by migration 00026 (backfill) and for users that no longer exist."
         properties:
           id:
             type: "string"
             format: "uuid"
+            x-nullable: true
           name:
             type: "string"
+            x-nullable: true
   TransactionRecord:
     type: "object"
     properties:
@@ -4061,7 +4087,7 @@ definitions:
         format: "double"
       category:
         type: "string"
-        enum: ["INCOME_DEPOSIT", "INCOME_FINAL", "EXPENSE_TRIP", "EXPENSE_OVERHEAD", "EXPENSE_MAINTENANCE", "EXPENSE_DRIVER_PAYROLL"]
+        enum: ["INCOME_DEPOSIT", "INCOME_FINAL", "INCOME_ADJUSTMENT", "EXPENSE_TRIP", "EXPENSE_OVERHEAD", "EXPENSE_MAINTENANCE", "EXPENSE_DRIVER_PAYROLL"]
       payment_method:
         type: "string"
       handled_by:

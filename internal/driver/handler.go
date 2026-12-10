@@ -479,6 +479,7 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 		ArrivalTime       *domain.MyTime `json:"arrival_time"`
 		Items             *string        `json:"items"`
 		TotalQuote        *float64       `json:"total_quote"`
+		PaidAmount        *float64       `json:"paid_amount"`
 		ItemWeight        *float64       `json:"item_weight"`
 		CoDriverName      *string        `json:"co_driver_name"`
 		ClientName        *string        `json:"client_name"`
@@ -493,6 +494,10 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 
 	if req.DriverAllowance != nil && *req.DriverAllowance < 0 {
 		responses.ErrorJSONResponse(errors.New("driver_allowance can't be negative"), http.StatusBadRequest, w, nil)
+		return
+	}
+	if req.PaidAmount != nil && *req.PaidAmount < 0 {
+		responses.ErrorJSONResponse(errors.New("paid_amount can't be negative"), http.StatusBadRequest, w, nil)
 		return
 	}
 
@@ -537,6 +542,11 @@ func (h *DriverHandler) UpdateTrip(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TotalQuote != nil {
 		tripData.TotalQuote = NewNullDecimalFromFloat(*req.TotalQuote)
+	}
+	// paid_amount here is the new total; the service records the difference as
+	// an INCOME_ADJUSTMENT entry, so the change stays on record.
+	if req.PaidAmount != nil {
+		tripData.PaidAmount = NewNullDecimalFromFloat(*req.PaidAmount)
 	}
 	if req.ItemWeight != nil {
 		tripData.ItemWeight = NewNullDecimalFromFloat(*req.ItemWeight)
@@ -1286,6 +1296,10 @@ func (h *DriverHandler) UpdateAdvancePayment(w http.ResponseWriter, r *http.Requ
 	}
 
 	transaction, err := h.service.UpdateAdvancePaymentService(r.Context(), transactionID, req, userID)
+	if errors.Is(err, ErrNotAdvancePayment) || errors.Is(err, ErrNotSettlementPayment) {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return
@@ -1318,6 +1332,10 @@ func (h *DriverHandler) UpdateSettlementPayment(w http.ResponseWriter, r *http.R
 	}
 
 	transaction, err := h.service.UpdateSettlementPaymentService(r.Context(), transactionID, req, userID)
+	if errors.Is(err, ErrNotAdvancePayment) || errors.Is(err, ErrNotSettlementPayment) {
+		responses.ErrorJSONResponse(err, http.StatusBadRequest, w, nil)
+		return
+	}
 	if err != nil {
 		responses.ErrorJSONResponse(err, http.StatusInternalServerError, w, nil)
 		return

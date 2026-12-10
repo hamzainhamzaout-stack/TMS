@@ -1130,7 +1130,7 @@ func (q *Queries) GetExpenseTypes(ctx context.Context) ([]Expense, error) {
 
 const getFinancialSummary = `-- name: GetFinancialSummary :one
 SELECT
-    COALESCE(SUM(CASE WHEN category = 'INCOME_DEPOSIT' OR category = 'INCOME_FINAL' THEN amount ELSE 0 END), 0) AS total_revenue,
+    COALESCE(SUM(CASE WHEN category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT') THEN amount ELSE 0 END), 0) AS total_revenue,
     COALESCE(SUM(CASE WHEN category = 'EXPENSE_MAINTENANCE' THEN amount ELSE 0 END), 0) AS maintenance_cost,
     COALESCE(SUM(CASE WHEN category = 'EXPENSE_DRIVER_PAYROLL' THEN amount ELSE 0 END), 0) AS driver_payroll,
     (SELECT COALESCE(SUM(amount), 0) FROM fuel_logs)::float8 AS fuel_cost,
@@ -1404,19 +1404,17 @@ SELECT
   -- means the driver spent more than the allowance.
   (COALESCE(t.driver_allowance, 0)
    - (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS amount_to_return,
-  -- What the client has paid: the larger of paid_amount and the sum of income
-  -- transactions. The two match once every paid_amount change is recorded.
-  GREATEST(
-    COALESCE(t.paid_amount, 0),
-    (SELECT COALESCE(SUM(tr.amount), 0) FROM transactions tr
-     WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL'))
-  )::float8 AS received_amount,
-  -- What the client still owes: quote minus received.
-  (COALESCE(t.total_quote, 0) - GREATEST(
-    COALESCE(t.paid_amount, 0),
-    (SELECT COALESCE(SUM(tr.amount), 0) FROM transactions tr
-     WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL'))
-  ))::float8 AS outstanding_amount,
+  -- What the client has paid: the sum of the trip's income entries (advances,
+  -- settlements and adjustments). Every paid_amount change writes one, so a
+  -- difference from paid_amount means something is wrong and should show.
+  (SELECT COALESCE(SUM(tr.amount), 0) FROM transactions tr
+   WHERE tr.trip_id = t.id
+     AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT'))::float8 AS received_amount,
+  -- What the client still owes: quote minus received. Negative means overpaid.
+  (COALESCE(t.total_quote, 0)
+   - (SELECT COALESCE(SUM(tr.amount), 0) FROM transactions tr
+      WHERE tr.trip_id = t.id
+        AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT')))::float8 AS outstanding_amount,
   COALESCE(
     (SELECT json_agg(x ORDER BY x.expense_name) FROM (
        SELECT te.expenses_id AS expense_id, e.name AS expense_name,
@@ -1442,11 +1440,13 @@ SELECT
           'id', tr.handled_by,
           'name', u.first_name || ' ' || u.last_name
         )
-      )
+      ) ORDER BY tr.transaction_date, tr.id
     )
     FROM transactions tr
-    JOIN users u ON tr.handled_by = u.id
-    WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL')),
+    -- LEFT JOIN: backfilled adjustments have no creator and must still show.
+    LEFT JOIN users u ON tr.handled_by = u.id
+    WHERE tr.trip_id = t.id
+      AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT')),
     '[]'::json
   ) AS incomes,
   -- Every allowance and return entry, oldest first. driver_allowance and
@@ -1570,7 +1570,8 @@ const getTripProfitability = `-- name: GetTripProfitability :one
 SELECT
     t.id AS trip_id,
     (SELECT COALESCE(SUM(tx.amount), 0) FROM transactions tx
-     WHERE tx.trip_id = t.id AND tx.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL'))::float8 AS total_revenue,
+     WHERE tx.trip_id = t.id
+       AND tx.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL', 'INCOME_ADJUSTMENT'))::float8 AS total_revenue,
     ((SELECT COALESCE(SUM(f.amount), 0) FROM fuel_logs f WHERE f.trip_id = t.id)
      + (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS total_expenses
 FROM trip t
@@ -2968,12 +2969,12 @@ SET
     client_name         = COALESCE($5, client_name),
     total_quote         = COALESCE($6, total_quote),
     paid_amount         = COALESCE($7, paid_amount),
-    -- A new quote changes what is owed, so the payment status is worked out again.
-    -- In SET, a bare column name is the value before this update.
+    -- A new quote or paid amount changes what is owed, so the payment status is
+    -- worked out again. In SET, a bare column name is the value before this update.
     payment_status      = CASE
-        WHEN $6 IS NULL THEN COALESCE($8, payment_status)
+        WHEN $6 IS NULL AND $7 IS NULL THEN COALESCE($8, payment_status)
         WHEN COALESCE($7, paid_amount, 0) > 0
-         AND COALESCE($7, paid_amount, 0) >= COALESCE($6, 0) THEN 'PAID'::payment_status
+         AND COALESCE($7, paid_amount, 0) >= COALESCE($6, total_quote, 0) THEN 'PAID'::payment_status
         WHEN COALESCE($7, paid_amount, 0) > 0 THEN 'PARTIAL'::payment_status
         ELSE 'PENDING'::payment_status
     END,
