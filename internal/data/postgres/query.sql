@@ -370,6 +370,19 @@ SELECT
   -- means the driver spent more than the allowance.
   (COALESCE(t.driver_allowance, 0)
    - (SELECT COALESCE(SUM(te.cost), 0) FROM trip_expenses te WHERE te.trip_id = t.id))::float8 AS amount_to_return,
+  -- What the client has paid: the larger of paid_amount and the sum of income
+  -- transactions. The two match once every paid_amount change is recorded.
+  GREATEST(
+    COALESCE(t.paid_amount, 0),
+    (SELECT COALESCE(SUM(tr.amount), 0) FROM transactions tr
+     WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL'))
+  )::float8 AS received_amount,
+  -- What the client still owes: quote minus received.
+  (COALESCE(t.total_quote, 0) - GREATEST(
+    COALESCE(t.paid_amount, 0),
+    (SELECT COALESCE(SUM(tr.amount), 0) FROM transactions tr
+     WHERE tr.trip_id = t.id AND tr.category IN ('INCOME_DEPOSIT', 'INCOME_FINAL'))
+  ))::float8 AS outstanding_amount,
   COALESCE(
     (SELECT json_agg(x ORDER BY x.expense_name) FROM (
        SELECT te.expenses_id AS expense_id, e.name AS expense_name,

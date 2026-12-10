@@ -621,6 +621,24 @@ func (s *DriverService) UpdateTrip(ctx context.Context, trip *dm_svc_db.UpdateTr
 				return err
 			}
 		}
+		// A new paid amount is recorded as an income entry for the difference,
+		// so paid_amount stays equal to the sum of income transactions.
+		if trip.PaidAmount.Valid && !trip.PaidAmount.Decimal.Equal(current.PaidAmount.Decimal) {
+			diff, _ := trip.PaidAmount.Decimal.Sub(current.PaidAmount.Decimal).Float64()
+			note := fmt.Sprintf("Paid amount set to %s in a trip edit (was %s)",
+				trip.PaidAmount.Decimal.String(), current.PaidAmount.Decimal.String())
+			if _, err := q.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
+				TripID:          &trip.ID,
+				Amount:          diff,
+				Category:        dm_svc_db.TransactionCategoryINCOMEDEPOSIT,
+				PaymentMethod:   "ADJUSTMENT",
+				HandledBy:       userRef(userID),
+				Notes:           &note,
+				TransactionDate: pgtype.Timestamp{Time: time.Now(), Valid: true},
+			}); err != nil {
+				return fmt.Errorf("failed to record paid amount change: %w", err)
+			}
+		}
 		var err error
 		updated, err = q.UpdateTrip(ctx, *trip)
 		if isUniqueViolation(err, "trip_reference_unique") {
@@ -795,37 +813,44 @@ func createTripExpense(ctx context.Context, q *dm_svc_db.Queries, tripExpense do
 func (s *DriverService) RegisterAdvancePaymentService(ctx context.Context, transaction domain.Transaction, userID string) (dm_svc_db.Transaction, error) {
 	userUUID, _ := uuid.Parse(userID)
 	tripID := int32(transaction.TripID)
-	txRecord, err := s.queries.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
-		TripID:        &tripID,
-		Amount:        transaction.Amount,
-		Category:      dm_svc_db.TransactionCategoryINCOMEDEPOSIT,
-		PaymentMethod: transaction.Method,
-		HandledBy: pgtype.UUID{
-			Bytes: userUUID,
-			Valid: true,
-		}, // The missing piece
-		HandlerName: &transaction.ReceiverName, // You should fetch real name
-		Notes:       &transaction.Notes,
-		TransactionDate: pgtype.Timestamp{
-			Time:  time.Time(transaction.TransactionDate),
-			Valid: true,
-		},
+	// The income entry and the trip's paid_amount are saved together, so they
+	// can't drift apart.
+	var txRecord dm_svc_db.Transaction
+	err := s.inTx(ctx, func(q *dm_svc_db.Queries) error {
+		var err error
+		txRecord, err = q.CreateTransaction(ctx, dm_svc_db.CreateTransactionParams{
+			TripID:        &tripID,
+			Amount:        transaction.Amount,
+			Category:      dm_svc_db.TransactionCategoryINCOMEDEPOSIT,
+			PaymentMethod: transaction.Method,
+			HandledBy: pgtype.UUID{
+				Bytes: userUUID,
+				Valid: true,
+			},
+			HandlerName: &transaction.ReceiverName,
+			Notes:       &transaction.Notes,
+			TransactionDate: pgtype.Timestamp{
+				Time:  time.Time(transaction.TransactionDate),
+				Valid: true,
+			},
+		})
+		if err != nil {
+			return err
+		}
+		err = q.UpdateTripPaymentState(ctx, dm_svc_db.UpdateTripPaymentStateParams{
+			ID: tripID,
+			PaidAmount: decimal.NullDecimal{
+				Decimal: decimal.NewFromFloat(transaction.Amount),
+				Valid:   true,
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("failed to update trip status: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return dm_svc_db.Transaction{}, err
-	}
-
-	paidAmountDecimal := decimal.NewFromFloat(transaction.Amount)
-
-	err = s.queries.UpdateTripPaymentState(ctx, dm_svc_db.UpdateTripPaymentStateParams{
-		ID: tripID,
-		PaidAmount: decimal.NullDecimal{
-			Decimal: paidAmountDecimal,
-			Valid:   true,
-		},
-	})
-	if err != nil {
-		return dm_svc_db.Transaction{}, fmt.Errorf("failed to update trip status: %v", err)
 	}
 	return txRecord, nil
 }
